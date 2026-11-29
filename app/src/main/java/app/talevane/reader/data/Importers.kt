@@ -21,7 +21,6 @@ import app.talevane.reader.reading.DOCUMENT_PAGE_SEPARATOR
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.roundToInt
 
 data class ImportedBook(
@@ -44,7 +43,9 @@ object Importers {
     }
 
     private fun importTxt(context: Context, uri: Uri, name: String): ImportedBook {
-        val text = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }.trim()
+        val text = context.contentResolver.openInputStream(uri)?.use {
+            ImportSafety.readBounded(it).toString(Charsets.UTF_8).trim()
+        } ?: error("No se pudo abrir el archivo TXT.")
         val fallback = cleanFileTitle(name)
         val (title, author) = guessMetadata(text, fallback)
         return ImportedBook(title, author, "TXT", name, text)
@@ -54,7 +55,7 @@ object Importers {
         val tmp = File.createTempFile("talevane-", ".pdf", context.cacheDir)
         try {
             context.contentResolver.openInputStream(uri)!!.use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+                tmp.outputStream().use { output -> ImportSafety.copyBounded(input, output) }
             }
 
             val extracted = PDDocument.load(tmp).use(::extractPdfText)
@@ -229,57 +230,61 @@ object Importers {
 
     private fun importEpub(context: Context, uri: Uri, name: String): ImportedBook {
         val tmp = File.createTempFile("talevane-", ".epub", context.cacheDir)
-        context.contentResolver.openInputStream(uri)!!.use { input ->
-            tmp.outputStream().use { output -> input.copyTo(output) }
-        }
-
-        ZipFile(tmp).use { zip ->
-            val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-            val containerDoc = factory.newDocumentBuilder().parse(zip.getInputStream(zip.getEntry("META-INF/container.xml")))
-            val rootFile = containerDoc.getElementsByTagNameNS("*", "rootfile")
-                .item(0).attributes.getNamedItem("full-path").nodeValue
-            val opf = factory.newDocumentBuilder().parse(zip.getInputStream(zip.getEntry(rootFile)))
-
-            fun metadata(tag: String) = opf.getElementsByTagNameNS("*", tag)
-                .item(0)?.textContent?.trim()?.takeIf { it.isNotBlank() }
-
-            val title = metadata("title") ?: cleanFileTitle(name)
-            val author = metadata("creator") ?: "Autor desconocido"
-            val base = rootFile.substringBeforeLast('/', "")
-            val manifest = mutableMapOf<String, String>()
-            val items = opf.getElementsByTagNameNS("*", "item")
-
-            for (i in 0 until items.length) {
-                val node = items.item(i)
-                val id = node.attributes.getNamedItem("id")?.nodeValue ?: continue
-                val href = node.attributes.getNamedItem("href")?.nodeValue ?: continue
-                manifest[id] = if (base.isBlank()) href else "$base/$href"
+        try {
+            context.contentResolver.openInputStream(uri)!!.use { input ->
+                tmp.outputStream().use { output -> ImportSafety.copyBounded(input, output) }
             }
 
-            val content = StringBuilder()
-            val spine = opf.getElementsByTagNameNS("*", "itemref")
-            for (i in 0 until spine.length) {
-                val idref = spine.item(i).attributes.getNamedItem("idref")?.nodeValue ?: continue
-                val path = manifest[idref] ?: continue
-                val entry = zip.getEntry(path) ?: continue
-                val html = zip.getInputStream(entry).bufferedReader().use { it.readText() }
-                val plain = html
-                    .replace(Regex("""<(script|style)[\s\S]*?</\1>""", RegexOption.IGNORE_CASE), " ")
-                    .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-                    .replace(Regex("</(p|div|h[1-6]|li)>", RegexOption.IGNORE_CASE), "\n")
-                    .replace(Regex("<[^>]+>"), " ")
-                    .replace("&nbsp;", " ")
-                    .replace("&amp;", "&")
-                    .replace("&quot;", "\"")
-                    .replace("&apos;", "'")
-                    .replace(Regex("[ \t]+"), " ")
-                    .replace(Regex("\n{3,}"), "\n\n")
-                    .trim()
-                if (plain.isNotBlank()) content.append(plain).append("\n\n")
+            ZipFile(tmp).use { zip ->
+                val archive = ImportSafety.Archive(zip)
+                val containerDoc = ImportSafety.parseXml(archive.read("META-INF/container.xml"))
+                val rootFile = containerDoc.getElementsByTagNameNS("*", "rootfile")
+                    .item(0).attributes.getNamedItem("full-path").nodeValue
+                val opf = ImportSafety.parseXml(archive.read(rootFile))
+
+                fun metadata(tag: String) = opf.getElementsByTagNameNS("*", tag)
+                    .item(0)?.textContent?.trim()?.takeIf { it.isNotBlank() }
+
+                val title = metadata("title") ?: cleanFileTitle(name)
+                val author = metadata("creator") ?: "Autor desconocido"
+                val base = rootFile.substringBeforeLast('/', "")
+                val manifest = mutableMapOf<String, String>()
+                val items = opf.getElementsByTagNameNS("*", "item")
+
+                for (i in 0 until items.length) {
+                    val node = items.item(i)
+                    val id = node.attributes.getNamedItem("id")?.nodeValue ?: continue
+                    val href = node.attributes.getNamedItem("href")?.nodeValue ?: continue
+                    manifest[id] = if (base.isBlank()) href else "$base/$href"
+                }
+
+                val content = StringBuilder()
+                val spine = opf.getElementsByTagNameNS("*", "itemref")
+                for (i in 0 until spine.length) {
+                    val idref = spine.item(i).attributes.getNamedItem("idref")?.nodeValue ?: continue
+                    val path = manifest[idref] ?: continue
+                    val entry = zip.getEntry(path) ?: continue
+                    val html = archive.read(entry.name).toString(Charsets.UTF_8)
+                    val plain = html
+                        .replace(Regex("""<(script|style)[\s\S]*?</\1>""", RegexOption.IGNORE_CASE), " ")
+                        .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+                        .replace(Regex("</(p|div|h[1-6]|li)>", RegexOption.IGNORE_CASE), "\n")
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace("&nbsp;", " ")
+                        .replace("&amp;", "&")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'")
+                        .replace(Regex("[ \t]+"), " ")
+                        .replace(Regex("\n{3,}"), "\n\n")
+                        .trim()
+                    if (plain.isNotBlank()) content.append(plain).append("\n\n")
+                }
+
+                return ImportedBook(title.trim(), author.trim(), "EPUB", name, content.toString().trim())
             }
 
+        } finally {
             tmp.delete()
-            return ImportedBook(title.trim(), author.trim(), "EPUB", name, content.toString().trim())
         }
     }
 
