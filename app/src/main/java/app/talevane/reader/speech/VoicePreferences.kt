@@ -128,7 +128,8 @@ object AuthorVoiceProfile {
             val savedName = VoicePreferenceStore.selectedVoice(context, bookId, effective, language)
             val savedVoice = savedName?.let { name ->
                 engine.voices?.firstOrNull {
-                    it.name == name && it.locale.language.equals(language.languageCode, ignoreCase = true)
+                    it.name == name && it.locale.language.equals(language.languageCode, ignoreCase = true) &&
+                        isOfflineVoice(it)
                 }
             }
             if (savedVoice != null && applyConcreteVoice(engine, savedVoice)) {
@@ -163,7 +164,12 @@ object AuthorVoiceProfile {
         runCatching { engine.voice = defaultVoice }
     }
 
+    internal fun isOfflineVoice(voice: Voice): Boolean =
+        !voice.isNetworkConnectionRequired &&
+            !voice.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+
     private fun applyConcreteVoice(engine: TextToSpeech, voice: Voice): Boolean {
+        if (!isOfflineVoice(voice)) return false
         // Avoid reloading the exact same TTS model every time play/resume is pressed.
         if (engine.voice?.name == voice.name) return true
 
@@ -171,7 +177,7 @@ object AuthorVoiceProfile {
             val languageResult = engine.setLanguage(voice.locale)
             if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) return false
         }
-        return engine.setVoice(voice) == TextToSpeech.SUCCESS
+        return engine.setVoice(voice) == TextToSpeech.SUCCESS && engine.voice?.let(::isOfflineVoice) == true
     }
 
     private fun selectRecommendedVoice(
@@ -184,7 +190,7 @@ object AuthorVoiceProfile {
             ?.asSequence()
             ?.filter { languageCode == null || it.locale.language.equals(languageCode, ignoreCase = true) }
             ?.filter {
-                !it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+                isOfflineVoice(it)
             }
             ?.filter { detectedGender(it) == target }
             ?.map { it to VoiceQualityHeuristics.assess(it, target) }
