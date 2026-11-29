@@ -3,14 +3,17 @@ package app.talevane.reader.data
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import java.util.zip.ZipInputStream
+import java.io.File
+import java.util.zip.ZipFile
+import java.util.zip.ZipException
 
 internal object BookFileImporter {
     fun import(context: Context, uri: Uri): ImportedBook {
         val name = displayName(context, uri)
         val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
         val isDocx = SupportedBookFiles.isDeclaredDocx(name, mimeType) ||
-            (SupportedBookFiles.shouldInspectAsPossibleDocx(name, mimeType) &&
+            (SupportedBookFiles.extensionOf(name) !in setOf("pdf", "epub", "txt") &&
+                SupportedBookFiles.shouldInspectAsPossibleDocx(name, mimeType) &&
                 containsDocxDocument(context, uri))
 
         return when {
@@ -27,24 +30,29 @@ internal object BookFileImporter {
      * Verifies the OOXML package instead of trusting MIME metadata supplied by the file manager.
      * This is needed on older Huawei/Android providers that report a DOCX as application/msword.
      */
-    private fun containsDocxDocument(context: Context, uri: Uri): Boolean = runCatching {
-        context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
-            ZipInputStream(input).use { zip ->
-                var hasContentTypes = false
-                var hasWordDocument = false
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    when (entry.name.lowercase()) {
-                        "[content_types].xml" -> hasContentTypes = true
-                        "word/document.xml" -> hasWordDocument = true
+    private fun containsDocxDocument(context: Context, uri: Uri): Boolean {
+        // Inspect the ZIP central directory rather than expanding unknown entries.
+        val tmp = File.createTempFile("talevane-probe-", ".zip", context.cacheDir)
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { output -> ImportSafety.copyBounded(input, output) }
+            } ?: return false
+            return try {
+                ZipFile(tmp).use { zip ->
+                    check(zip.size() <= ImportSafety.MAX_ZIP_ENTRIES) {
+                        "El documento contiene demasiadas entradas."
                     }
-                    if (hasContentTypes && hasWordDocument) return@use true
-                    zip.closeEntry()
+                    val names = zip.entries().asSequence().filterNot { it.isDirectory }
+                        .map { it.name.lowercase() }.toSet()
+                    "[content_types].xml" in names && "word/document.xml" in names
                 }
-                hasContentTypes && hasWordDocument
+            } catch (_: ZipException) {
+                false
             }
-        } ?: false
-    }.getOrDefault(false)
+        } finally {
+            tmp.delete()
+        }
+    }
 
     private fun displayName(context: Context, uri: Uri): String {
         runCatching {
