@@ -60,6 +60,10 @@ class AndroidNarrationGateway(context: Context) : NarrationGateway {
         NarrationClient.setRate(appContext, rate)
     }
 
+    override fun setVoiceVolume(volume: Float) {
+        NarrationClient.setVoiceVolume(appContext, volume)
+    }
+
     override fun setAmbientVolume(volume: Float) {
         NarrationClient.setAmbientVolume(appContext, volume)
     }
@@ -96,6 +100,7 @@ class AndroidNarrationGateway(context: Context) : NarrationGateway {
             speaking = getBooleanExtra(NarrationService.EXTRA_SPEAKING, false),
             ready = getBooleanExtra(NarrationService.EXTRA_READY, false),
             error = getStringExtra(NarrationService.EXTRA_ERROR),
+            voiceVolume = getFloatExtra(NarrationService.EXTRA_VOICE_VOLUME, 1f),
             ambientVolume = getFloatExtra(NarrationService.EXTRA_AMBIENT_VOLUME, 0.45f),
             ambientActive = getBooleanExtra(NarrationService.EXTRA_AMBIENT_ACTIVE, false),
             spellingCorrectionEnabled = getBooleanExtra(NarrationService.EXTRA_CORRECT_OBVIOUS_TYPOS, true),
