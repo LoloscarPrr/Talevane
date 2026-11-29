@@ -140,6 +140,7 @@ class ReaderViewModel(
             speaking = state.speaking,
             ready = state.ready,
             error = state.error,
+            voiceVolume = state.voiceVolume,
             ambientVolume = state.ambientVolume,
             ambientActive = state.ambientActive,
             spellingCorrectionEnabled = state.spellingCorrectionEnabled,
@@ -160,6 +161,7 @@ class ReaderViewModel(
             narration = narration,
             manualPosition = nextManualPosition,
             speechRate = if (belongsToCurrentBook) state.rate else current.speechRate,
+            voiceVolume = state.voiceVolume,
             ambientVolume = state.ambientVolume,
             spellingCorrectionEnabled = state.spellingCorrectionEnabled,
             bookLanguage = if (belongsToCurrentBook) {
@@ -292,6 +294,12 @@ class ReaderViewModel(
         val book = _state.value.book ?: return
         _state.value = _state.value.copy(bookLanguage = language)
         narrationUseCases.setBookLanguage(book.id, language)
+    }
+
+    fun adjustVoiceVolume(delta: Float) {
+        val next = (_state.value.voiceVolume + delta).coerceIn(0f, 1f)
+        _state.value = _state.value.copy(voiceVolume = next)
+        narrationUseCases.setVoiceVolume(next)
     }
 
     fun previewAmbientVolume(volume: Float) {
