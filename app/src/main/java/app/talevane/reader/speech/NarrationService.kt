@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.media.AudioAttributes
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -57,6 +58,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_RESUME = "app.talevane.reader.action.NARRATION_RESUME"
         const val ACTION_STOP = "app.talevane.reader.action.NARRATION_STOP"
         const val ACTION_SET_RATE = "app.talevane.reader.action.NARRATION_RATE"
+        const val ACTION_SET_VOICE_VOLUME = "app.talevane.reader.action.VOICE_VOLUME"
         const val ACTION_SET_AMBIENT_VOLUME = "app.talevane.reader.action.AMBIENT_VOLUME"
         const val ACTION_SET_VOICE_MODE = "app.talevane.reader.action.VOICE_MODE"
         const val ACTION_SET_BOOK_LANGUAGE = "app.talevane.reader.action.BOOK_LANGUAGE"
@@ -74,6 +76,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         const val EXTRA_SPEAKING = "speaking"
         const val EXTRA_READY = "ready"
         const val EXTRA_ERROR = "error"
+        const val EXTRA_VOICE_VOLUME = "voice_volume"
         const val EXTRA_AMBIENT_VOLUME = "ambient_volume"
         const val EXTRA_AMBIENT_ACTIVE = "ambient_active"
         const val EXTRA_MOOD = "mood"
@@ -87,6 +90,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         private const val CHANNEL_ID = "talevane_narration"
         private const val NOTIFICATION_ID = 4104
         private const val PREFS_AUDIO = "talevane_audio"
+        private const val PREF_VOICE_VOLUME = "voice_volume"
         private const val PREF_AMBIENT_VOLUME = "ambient_volume"
         private const val BUFFER_TARGET_CHUNKS = 3
     }
@@ -114,6 +118,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     private var highlightStart = -1
     private var highlightEnd = -1
     private var speechRate = 1.0f
+    private var voiceVolume = 1f
     private var ambientVolume = 0.45f
     private var spellingCorrectionEnabled = true
     private var currentBookLanguage = BookLanguage.AUTO
@@ -130,6 +135,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        voiceVolume = getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
+            .getFloat(PREF_VOICE_VOLUME, 1f).coerceIn(0f, 1f)
         ambientVolume = getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
             .getFloat(PREF_AMBIENT_VOLUME, 0.45f)
             .coerceIn(0f, 1f)
@@ -173,6 +180,14 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 if (isSpeaking) speakCurrent()
                 publishState()
                 refreshNotification()
+            }
+            ACTION_SET_VOICE_VOLUME -> {
+                voiceVolume = intent.getFloatExtra(EXTRA_VOICE_VOLUME, voiceVolume).coerceIn(0f, 1f)
+                getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
+                    .edit().putFloat(PREF_VOICE_VOLUME, voiceVolume).apply()
+                if (pendingStart && ttsReady && currentContent.isNotBlank()) speakCurrent()
+                publishState()
+                if (currentBookId < 0 && !isSpeaking) stopSelf(startId)
             }
             ACTION_SET_AMBIENT_VOLUME -> {
                 ambientVolume = intent.getFloatExtra(EXTRA_AMBIENT_VOLUME, ambientVolume).coerceIn(0f, 1f)
@@ -595,7 +610,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 }
                 val utteranceId = "talevane-$generation-${UUID.randomUUID()}"
                 chunkPositions[utteranceId] = chunk
-                val result = activeEngine.speak(chunk.text, queueMode, null, utteranceId)
+                val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, voiceVolume) }
+                val result = activeEngine.speak(chunk.text, queueMode, params, utteranceId)
                 if (result != TextToSpeech.SUCCESS) {
                     chunkPositions.remove(utteranceId)
                     queuedOrPreparingStarts.remove(safeStart)
@@ -915,6 +931,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 .putExtra(EXTRA_SPEAKING, isSpeaking)
                 .putExtra(EXTRA_READY, ttsReady)
                 .putExtra(EXTRA_ERROR, lastError)
+                .putExtra(EXTRA_VOICE_VOLUME, voiceVolume)
                 .putExtra(EXTRA_AMBIENT_VOLUME, ambientVolume)
                 .putExtra(EXTRA_AMBIENT_ACTIVE, isSpeaking && ambientVolume > 0f)
                 .putExtra(EXTRA_MOOD, moodSnapshot.mood.name)
