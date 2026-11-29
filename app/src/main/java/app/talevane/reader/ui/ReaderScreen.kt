@@ -320,6 +320,17 @@ internal fun ReaderScreen(repository: BookLibrary, bookId: Long, back: () -> Uni
                 }
 
                 Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Volumen de voz", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    IconButton(onClick = { readerViewModel.adjustVoiceVolume(-0.1f) }) {
+                        Icon(Icons.Default.Remove, "Bajar volumen de voz")
+                    }
+                    Text("${(state.voiceVolume * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge)
+                    IconButton(onClick = { readerViewModel.adjustVoiceVolume(0.1f) }) {
+                        Icon(Icons.Default.Add, "Subir volumen de voz")
+                    }
+                }
+
                 Text("Música adaptativa · ${moodSnapshot.mood.label}", style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.VolumeDown, "Volumen", modifier = Modifier.size(20.dp))
