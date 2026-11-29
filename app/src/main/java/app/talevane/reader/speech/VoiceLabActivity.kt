@@ -108,7 +108,9 @@ class VoiceLabActivity : ComponentActivity() {
         val engine = tts ?: return
         val all = engine.voices.orEmpty().distinctBy { it.name }
         val languageCode = desiredLanguage.languageCode.orEmpty()
-        val source = all.filter { it.locale.language.equals(languageCode, ignoreCase = true) }
+        val source = all.filter {
+            it.locale.language.equals(languageCode, ignoreCase = true) && !it.isNetworkConnectionRequired
+        }
 
         if (source.isEmpty()) {
             options.clear()
@@ -195,7 +197,12 @@ class VoiceLabActivity : ComponentActivity() {
     private fun preview(option: VoiceOption) {
         val engine = tts ?: return
         engine.stop()
-        engine.voice = option.voice
+        if (!AuthorVoiceProfile.isOfflineVoice(option.voice) ||
+            engine.setVoice(option.voice) != TextToSpeech.SUCCESS ||
+            engine.voice?.let(AuthorVoiceProfile::isOfflineVoice) != true) {
+            error = "No se pudo activar una voz instalada sin conexión."
+            return
+        }
         engine.setPitch(1.0f)
         engine.setSpeechRate(0.96f)
         engine.speak(
@@ -217,7 +224,7 @@ class VoiceLabActivity : ComponentActivity() {
 
     private fun selectVoice(option: VoiceOption) {
         val incompatible = option.detectedMode != null && option.detectedMode != desiredMode
-        if (incompatible || option.needsDownload) return
+        if (incompatible || option.needsDownload || !AuthorVoiceProfile.isOfflineVoice(option.voice)) return
         tts?.stop()
         selectedVoiceName = option.voice.name
         NarrationClient.chooseVoice(
@@ -335,8 +342,6 @@ private fun VoiceLabScreen(
                                         Text(
                                             if (option.needsDownload)
                                                 "Disponible para descargar · luego puede funcionar offline"
-                                            else if (option.voice.isNetworkConnectionRequired)
-                                                "Online · puede tardar un poco más en empezar"
                                             else
                                                 "Offline · inicio más rápido",
                                             style = MaterialTheme.typography.labelSmall,
