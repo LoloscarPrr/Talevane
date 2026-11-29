@@ -14,6 +14,7 @@ data class NarrationState(
     val speaking: Boolean = false,
     val ready: Boolean = false,
     val error: String? = null,
+    val voiceVolume: Float = 1f,
     val ambientVolume: Float = 0.45f,
     val ambientActive: Boolean = false,
     val spellingCorrectionEnabled: Boolean = true,
@@ -39,6 +40,7 @@ interface NarrationGateway {
     fun pause()
     fun stop()
     fun setRate(rate: Float)
+    fun setVoiceVolume(volume: Float)
     fun setAmbientVolume(volume: Float)
     fun setVoiceMode(bookId: Long, mode: VoiceMode, effectiveLanguage: BookLanguage)
     fun setBookLanguage(bookId: Long, language: BookLanguage)
