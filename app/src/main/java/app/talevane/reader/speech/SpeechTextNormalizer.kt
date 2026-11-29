@@ -127,8 +127,19 @@ internal object SpeechTextNormalizer {
                     while (runEnd < raw.length && (raw[runEnd] == '\n' || raw[runEnd] == '\r')) {
                         runEnd += 1
                     }
+                    // A single layout line wrap is not a sentence break. Retain real paragraph breaks.
+                    val paragraphBreak = raw.substring(runStart, runEnd)
+                        .replace("\r\n", "\n").count { it == '\n' || it == '\r' } >= 2
                     for (j in runStart until runEnd) chars[j] = ' '
+                    if (paragraphBreak) {
+                        chars[runStart] = '\n'
+                        chars[runStart + 1] = '\n'
+                    }
                     i = runEnd
+                }
+                '\u000C' -> {
+                    chars[i] = '\n'
+                    i += 1
                 }
                 else -> i += 1
             }
