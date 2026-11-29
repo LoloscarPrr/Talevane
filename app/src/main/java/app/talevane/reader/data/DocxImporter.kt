@@ -7,21 +7,18 @@ import app.talevane.reader.language.BookLanguageDetector
 import org.w3c.dom.Node
 import java.io.File
 import java.util.zip.ZipFile
-import javax.xml.parsers.DocumentBuilderFactory
 
 internal object DocxImporter {
     fun import(context: Context, uri: Uri, name: String): ImportedBook {
         val tmp = File.createTempFile("talevane-", ".docx", context.cacheDir)
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+                tmp.outputStream().use { output -> ImportSafety.copyBounded(input, output) }
             } ?: error("No se pudo abrir el archivo DOCX.")
 
             ZipFile(tmp).use { zip ->
-                val documentEntry = zip.getEntry("word/document.xml")
-                    ?: error("Este DOCX no contiene un documento de Word legible.")
-                val document = secureXmlFactory().newDocumentBuilder()
-                    .parse(zip.getInputStream(documentEntry))
+                val archive = ImportSafety.Archive(zip)
+                val document = ImportSafety.parseXml(archive.read("word/document.xml"))
                 val language = BookLanguageDetector.detect(documentLanguageSample(document))
 
                 val content = extractDocumentBlocks(document, language)
@@ -33,10 +30,9 @@ internal object DocxImporter {
                     error("Este DOCX no contiene texto legible para importar.")
                 }
 
-                val metadata = zip.getEntry("docProps/core.xml")?.let { entry ->
+                val metadata = zip.getEntry("docProps/core.xml")?.let {
                     runCatching {
-                        val core = secureXmlFactory().newDocumentBuilder()
-                            .parse(zip.getInputStream(entry))
+                        val core = ImportSafety.parseXml(archive.read("docProps/core.xml"))
                         CoreMetadata(
                             title = firstText(core, "title"),
                             author = firstText(core, "creator")
@@ -160,15 +156,6 @@ internal object DocxImporter {
             ?.textContent
             ?.trim()
             ?.takeIf { it.isNotBlank() }
-
-    private fun secureXmlFactory(): DocumentBuilderFactory =
-        DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
-        }
 
     private fun cleanFileTitle(name: String): String {
         val raw = name.substringBeforeLast('.')
