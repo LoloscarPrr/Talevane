@@ -586,7 +586,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     currentBookId != bookIdSnapshot ||
                     currentContent !== textSnapshot
                 ) {
-                    queuedOrPreparingStarts.remove(safeStart)
+                    // A previous generation must not remove the new generation's queue entry.
                     return@post
                 }
 
@@ -640,12 +640,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         val minimumUsefulSplit = if (fastStart) 160 else 600
 
         while (cursor < text.length) {
-            var end = (cursor + maxChunk).coerceAtMost(text.length)
-            if (end < text.length) {
-                val split = text.lastIndexOfAny(charArrayOf('.', '!', '?', ';', ':'), end - 1)
-                if (split >= cursor + minimumUsefulSplit) end = split + 1
-            }
-            if (end <= cursor) end = (cursor + maxChunk).coerceAtMost(text.length)
+            val end = SpeechChunkPlanner.end(text, cursor, maxChunk, minimumUsefulSplit)
 
             val normalized = SpeechTextNormalizer.normalize(
                 raw = text.substring(cursor, end),
