@@ -440,7 +440,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         var languageVoice = engine.voice?.takeIf { voice ->
             setLanguageSucceeded &&
                 voice.locale.language.equals(languageCode, ignoreCase = true) &&
-                !voice.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+                AuthorVoiceProfile.isOfflineVoice(voice)
         }
 
         if (languageVoice == null) {
@@ -452,8 +452,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
         if (languageVoice == null) {
             val languageName = effectiveBookLanguage.label.lowercase()
-            voiceProfileLabel = "Sin voz en $languageName"
-            lastError = "El teléfono no tiene instalada una voz en $languageName. " +
+            voiceProfileLabel = "Sin voz offline en $languageName"
+            lastError = "El teléfono no tiene instalada una voz sin conexión en $languageName. " +
                 "Instálala desde los ajustes de texto a voz y vuelve a intentarlo."
             return false
         }
@@ -468,6 +468,11 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             bookId = currentBookId,
             language = effectiveBookLanguage
         )
+        if (engine.voice?.let { AuthorVoiceProfile.isOfflineVoice(it) &&
+                it.locale.language.equals(languageCode, ignoreCase = true) } != true) {
+            lastError = "No se pudo activar una voz sin conexión para este idioma."
+            return false
+        }
         voiceProfileLabel = result.label
         lastError = null
         return true
@@ -479,7 +484,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             .asSequence()
             .filter { it.locale.language.equals(languageCode, ignoreCase = true) }
             .filter {
-                !it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+                AuthorVoiceProfile.isOfflineVoice(it)
             }
             .sortedWith(
                 compareBy<Voice> { it.isNetworkConnectionRequired }
@@ -584,6 +589,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     return@post
                 }
 
+                if (activeEngine.voice?.let(AuthorVoiceProfile::isOfflineVoice) != true) {
+                    failNarration("La voz sin conexión dejó de estar disponible.")
+                    return@post
+                }
                 val utteranceId = "talevane-$generation-${UUID.randomUUID()}"
                 chunkPositions[utteranceId] = chunk
                 val result = activeEngine.speak(chunk.text, queueMode, null, utteranceId)
