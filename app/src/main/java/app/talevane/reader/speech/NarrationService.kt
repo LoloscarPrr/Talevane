@@ -30,6 +30,9 @@ import app.talevane.reader.language.BookLanguageDetector
 import app.talevane.reader.mood.MoodEngine
 import app.talevane.reader.mood.MoodSnapshot
 import app.talevane.reader.mood.ReadingMood
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -130,6 +133,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     private var lastMoodBucket = Int.MIN_VALUE
     private var lastReportedPosition = 0
     private var lastError: String? = null
+    private val bookLoad = LatestBookLoad()
+    private var bookLoadJob: Job? = null
     private var speechGeneration = 0L
     private var speechBufferTailPosition = 0
 
@@ -169,7 +174,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             }
             ACTION_PAUSE -> {
                 pauseNarration()
-                if (currentBookId < 0 && !isSpeaking) stopSelf(startId)
+                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
             }
             ACTION_RESUME -> resumeNarration()
             ACTION_STOP -> stopNarration(removeNotification = true)
@@ -187,7 +192,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     .edit().putFloat(PREF_VOICE_VOLUME, voiceVolume).apply()
                 if (pendingStart && ttsReady && currentContent.isNotBlank()) speakCurrent()
                 publishState()
-                if (currentBookId < 0 && !isSpeaking) stopSelf(startId)
+                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
             }
             ACTION_SET_AMBIENT_VOLUME -> {
                 ambientVolume = intent.getFloatExtra(EXTRA_AMBIENT_VOLUME, ambientVolume).coerceIn(0f, 1f)
@@ -201,7 +206,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 }
                 publishState()
                 refreshNotification()
-                if (currentBookId < 0 && !isSpeaking) stopSelf(startId)
+                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
             }
             ACTION_SET_VOICE_MODE -> {
                 val bookId = intent.getLongExtra(EXTRA_BOOK_ID, -1L)
@@ -214,7 +219,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     if (isSpeaking) speakCurrent() else applyLanguageAndVoiceProfile()
                     publishState()
                     refreshNotification()
-                } else if (currentBookId < 0 && !isSpeaking) {
+                } else if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) {
                     stopSelf(startId)
                 }
             }
@@ -229,7 +234,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     if (isSpeaking) speakCurrent() else applyLanguageAndVoiceProfile()
                     publishState()
                     refreshNotification()
-                } else if (currentBookId < 0 && !isSpeaking) {
+                } else if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) {
                     stopSelf(startId)
                 }
             }
@@ -242,11 +247,11 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 if (isSpeaking) speakCurrent()
                 publishState()
                 refreshNotification()
-                if (currentBookId < 0 && !isSpeaking) stopSelf(startId)
+                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
             }
             ACTION_QUERY -> {
                 publishState()
-                if (currentBookId < 0 && !isSpeaking) stopSelf(startId)
+                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
             }
         }
         return START_NOT_STICKY
@@ -348,28 +353,33 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
                 val chunk = utteranceId?.let(chunkPositions::get) ?: return
-                if (chunk.generation != speechGeneration) return
-                val sourceStart = chunk.sourceOffset(start)
-                val sourceEnd = chunk.sourceOffset(end)
-                val absoluteStart = (chunk.start + sourceStart).coerceIn(chunk.start, chunk.end)
-                val absoluteEnd = (chunk.start + sourceEnd).coerceIn(absoluteStart, chunk.end)
-                currentPosition = absoluteStart
-                highlightStart = absoluteStart
-                highlightEnd = absoluteEnd
-
-                if (kotlin.math.abs(absoluteStart - lastReportedPosition) >= 80) {
-                    lastReportedPosition = absoluteStart
-                    updateAmbientMood()
-                    persistPosition()
-                }
                 mainHandler.post {
-                    if (chunk.generation == speechGeneration) publishState()
+                    if (chunk.generation != speechGeneration || !pendingStart) return@post
+                    val sourceStart = chunk.sourceOffset(start)
+                    val sourceEnd = chunk.sourceOffset(end)
+                    val absoluteStart = (chunk.start + sourceStart).coerceIn(chunk.start, chunk.end)
+                    val absoluteEnd = (chunk.start + sourceEnd).coerceIn(absoluteStart, chunk.end)
+                    currentPosition = absoluteStart
+                    highlightStart = absoluteStart
+                    highlightEnd = absoluteEnd
+
+                    if (kotlin.math.abs(absoluteStart - lastReportedPosition) >= 80) {
+                        lastReportedPosition = absoluteStart
+                        updateAmbientMood()
+                        persistPosition()
+                    }
+                    publishState()
                 }
-            }
-        })
+            }        })
         ttsReady = true
         publishState()
         if (pendingStart) speakCurrent()
+    }
+
+    private fun cancelBookLoad() {
+        bookLoad.cancel()
+        bookLoadJob?.cancel()
+        bookLoadJob = null
     }
 
     private fun loadAndStart(bookId: Long, requestedPosition: Int) {
@@ -378,6 +388,9 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             publishState()
             return
         }
+
+        // Stop the previous generation immediately, including an unfinished book load.
+        pauseNarration()
 
         if (bookId == currentBookId && currentContent.isNotBlank()) {
             currentPosition = requestedPosition.coerceIn(0, currentContent.length)
@@ -395,28 +408,40 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        serviceScope.launch {
-            val book = dao.get(bookId)
-            val protectedTerms = book?.let { loaded ->
-                SpeechTextNormalizer.buildMetadataProtectedTerms(loaded.title, loaded.author)
-            }.orEmpty()
-            mainHandler.post {
-                if (book == null) {
-                    lastError = "No se encontró el libro para narrar."
-                    pendingStart = false
-                    ambientSound.pause()
-                    publishState()
-                    refreshNotification()
-                    return@post
+        val request = bookLoad.begin()
+        bookLoadJob = serviceScope.launch(Dispatchers.Main.immediate) {
+            val loaded = try {
+                withContext(Dispatchers.IO) {
+                    val book = dao.get(bookId)
+                    val terms = book?.let {
+                        SpeechTextNormalizer.buildMetadataProtectedTerms(it.title, it.author)
+                    }.orEmpty()
+                    book to terms
                 }
-                applyBook(book, requestedPosition, protectedTerms)
-                pendingStart = true
-                lastError = null
-                updateMetadata()
-                publishState()
-                refreshNotification()
-                if (ttsReady) speakCurrent()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (bookLoad.complete(request)) {
+                    bookLoadJob = null
+                    failNarration("No se pudo abrir el libro para narrar.")
+                }
+                return@launch
             }
+
+            if (!bookLoad.complete(request)) return@launch
+            bookLoadJob = null
+            val (book, protectedTerms) = loaded
+            if (book == null) {
+                failNarration("No se encontró el libro para narrar.")
+                return@launch
+            }
+            applyBook(book, requestedPosition, protectedTerms)
+            pendingStart = true
+            lastError = null
+            updateMetadata()
+            publishState()
+            refreshNotification()
+            if (ttsReady) speakCurrent()
         }
     }
 
@@ -712,6 +737,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun pauseNarration() {
+        cancelBookLoad()
         speechGeneration += 1
         pendingStart = false
         tts?.stop()
@@ -729,6 +755,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun resumeNarration() {
+        if (bookLoad.pending) return
         if (currentBookId < 0 || currentContent.isBlank()) return
         pendingStart = true
         if (ttsReady) speakCurrent()
@@ -737,6 +764,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun stopNarration(removeNotification: Boolean) {
+        cancelBookLoad()
         speechGeneration += 1
         pendingStart = false
         tts?.stop()
@@ -940,6 +968,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        cancelBookLoad()
         speechGeneration += 1
         tts?.stop()
         tts?.shutdown()
