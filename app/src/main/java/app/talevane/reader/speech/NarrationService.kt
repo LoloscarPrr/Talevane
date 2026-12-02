@@ -370,7 +370,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     }
                     publishState()
                 }
-            }        })
+            }
+        })
         ttsReady = true
         publishState()
         if (pendingStart) speakCurrent()
