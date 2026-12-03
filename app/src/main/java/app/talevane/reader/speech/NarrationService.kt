@@ -5,8 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -18,6 +22,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import app.talevane.reader.MainActivity
@@ -108,6 +113,16 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     private var defaultVoice: Voice? = null
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var ambientSound: AmbientSoundEngine
+    private lateinit var audioFocus: NarrationAudioFocus
+    private var noisyReceiverRegistered = false
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
+                (pendingStart || isSpeaking || bookLoad.pending)) {
+                pauseNarration()
+            }
+        }
+    }
 
     private var ttsReady = false
     private var isSpeaking = false
@@ -148,6 +163,15 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         spellingCorrectionEnabled = SpeechCorrectionPreference.get(this)
         ambientSound = AmbientSoundEngine(applicationContext).apply { setVolume(ambientVolume) }
 
+        audioFocus = NarrationAudioFocus(this, mainHandler) {
+            if (pendingStart || isSpeaking || bookLoad.pending) pauseNarration()
+        }
+        ContextCompat.registerReceiver(
+            this, noisyReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        noisyReceiverRegistered = true
         createNotificationChannel()
         mediaSession = MediaSessionCompat(this, "TalevaneNarration").apply {
             setCallback(object : MediaSessionCompat.Callback() {
@@ -551,6 +575,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             failNarration(lastError ?: "No hay una voz compatible con el idioma de este libro.")
             return
         }
+        if (!audioFocus.acquire()) {
+            failNarration("El audio está ocupado. Vuelve a pulsar reproducir cuando esté disponible.")
+            return
+        }
         pendingStart = true
 
         queueNextChunk(
@@ -703,6 +731,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         queuedOrPreparingStarts.clear()
         speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
         ambientSound.pause()
+        audioFocus.release()
         updatePlaybackState()
         publishState()
         refreshNotification()
@@ -719,6 +748,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         highlightStart = -1
         highlightEnd = -1
         ambientSound.pause()
+        audioFocus.release()
         lastError = message
         updatePlaybackState()
         publishState()
@@ -749,6 +779,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         highlightStart = -1
         highlightEnd = -1
         ambientSound.pause()
+        audioFocus.release()
         persistPosition()
         updatePlaybackState()
         publishState()
@@ -776,6 +807,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         highlightStart = -1
         highlightEnd = -1
         ambientSound.pause()
+        audioFocus.release()
         persistPosition()
         updatePlaybackState()
         publishState()
@@ -974,7 +1006,12 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        if (noisyReceiverRegistered) {
+            unregisterReceiver(noisyReceiver)
+            noisyReceiverRegistered = false
+        }
         ambientSound.release()
+        audioFocus.release()
         mediaSession.release()
         chunkPositions.clear()
         queuedOrPreparingStarts.clear()
