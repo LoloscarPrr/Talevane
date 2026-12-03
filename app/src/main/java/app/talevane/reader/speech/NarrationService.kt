@@ -282,6 +282,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onInit(status: Int) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { onInit(status) }
+            return
+        }
         val engine = tts ?: return
         if (status != TextToSpeech.SUCCESS) {
             ttsReady = false
