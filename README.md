@@ -94,8 +94,8 @@ Offline-first Android book reader evolving into an immersive listening experienc
 - Voice Lab with per-book narration voice choice
 - Talevane icon and Material 3 dark UI
 
-## Neural narrator scope
-The neural narrator layer in v0.6.5 is architecture only. A future release can connect a server-side provider and explicit privacy/consent flow without storing provider secrets inside the APK. The offline Android TTS path remains available as the baseline.
+## Current narration scope (recovery branch, unreleased)
+Talevane uses installed Android TextToSpeech voices that the engine reports as available offline. Unused neural narrator provider contracts have been removed. There is no application-managed neural model, generative narration API, token, credit or account requirement. The device may need an initial voice-data download through its TTS engine. Local OCR remains available for document import; it is separate from narration. Historical release notes above describe earlier versions, not the current product direction. The adaptive score is still present pending its separate replacement and validation.
 
 ## Canonical rule
 The original book text remains canonical. TTS preparation, context systems and structure analysis may create temporary derived views, but must never rewrite or replace the stored source text.
