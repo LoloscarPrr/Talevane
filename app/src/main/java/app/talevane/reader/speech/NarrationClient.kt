@@ -30,10 +30,6 @@ object NarrationClient {
             .putExtra(NarrationService.EXTRA_VOICE_VOLUME, volume.coerceIn(0f, 1f)))
     }
 
-    fun setAmbientVolume(context: Context, volume: Float) {
-        context.startService(Intent(context, NarrationService::class.java).setAction(NarrationService.ACTION_SET_AMBIENT_VOLUME).putExtra(NarrationService.EXTRA_AMBIENT_VOLUME, volume.coerceIn(0f, 1f)))
-    }
-
     fun setVoiceMode(
         context: Context,
         bookId: Long,
