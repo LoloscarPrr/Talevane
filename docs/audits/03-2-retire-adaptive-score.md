@@ -1,0 +1,9 @@
+# Fase 03.2 — Retiro de música adaptativa
+Fecha: 2026-12-07. Rama refactor/03-1-offline-narrator.
+Base comprobada: run 47227614723 (#42), verify y android-regression success; run 47226534023 (#41) también success.
+## Implementación
+Se desconectaron MoodEngine y audio adaptativo del servicio TTS, sus acciones y extras, gateway, casos de uso, estado y ViewModel, controles del lector y notificación. Se retiró la actividad de paquetes orquestales del manifiesto. Se eliminaron ocho archivos de implementación: AmbientSoundEngine, MasteringChain, MidiPianoLibrary, OrchestralPackActivity, OrchestralPackManager, OrchestralSampleCatalog, SampledOrchestraEngine y MoodEngine. Se retiraron los dos archivos de pruebas que comprobaban exclusivamente los módulos eliminados (OrchestralSampleCatalogTest y MoodEngineTest). No se eliminan pruebas de lectura, importación, voz, foco de audio ni progreso.
+## Alcance
+Build intermedio solo con voz. Música relajante no adaptativa pendiente de 03.3. No se borran automáticamente preferencias, paquetes musicales ya descargados ni datos del usuario; limpieza de recursos y permisos residuales pendiente de auditoría. No se modifica la firma, esquema Room ni main. No se publica APK.
+## Verificación
+Commit final de código 08750620df4f347d3a2c714135a08f7014f2202b. Comparación con f4701e9: 19 archivos de implementación/pruebas/manifiesto cambiados. Se revisaron referencias mediante búsqueda sobre rama principal y lectura de los archivos activos de la rama de refactor; CI completa requerida para detectar referencias restantes. Se conservan las pruebas automatizadas de las funciones vigentes. Pendiente ejecución CI y prueba audible en dispositivo físico. Validar que no se inician música ni descargas, que TTS offline sigue funcionando y que las interrupciones conservan comportamiento.
