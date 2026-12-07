@@ -27,14 +27,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import app.talevane.reader.MainActivity
 import app.talevane.reader.R
-import app.talevane.reader.audio.AmbientSoundEngine
 import app.talevane.reader.data.BookEntity
 import app.talevane.reader.data.TalevaneDatabase
 import app.talevane.reader.language.BookLanguage
 import app.talevane.reader.language.BookLanguageDetector
-import app.talevane.reader.mood.MoodEngine
-import app.talevane.reader.mood.MoodSnapshot
-import app.talevane.reader.mood.ReadingMood
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -67,7 +63,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_STOP = "app.talevane.reader.action.NARRATION_STOP"
         const val ACTION_SET_RATE = "app.talevane.reader.action.NARRATION_RATE"
         const val ACTION_SET_VOICE_VOLUME = "app.talevane.reader.action.VOICE_VOLUME"
-        const val ACTION_SET_AMBIENT_VOLUME = "app.talevane.reader.action.AMBIENT_VOLUME"
         const val ACTION_SET_VOICE_MODE = "app.talevane.reader.action.VOICE_MODE"
         const val ACTION_SET_BOOK_LANGUAGE = "app.talevane.reader.action.BOOK_LANGUAGE"
         const val ACTION_SET_SPELLING_CORRECTION = "app.talevane.reader.action.SPELLING_CORRECTION"
@@ -85,10 +80,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         const val EXTRA_READY = "ready"
         const val EXTRA_ERROR = "error"
         const val EXTRA_VOICE_VOLUME = "voice_volume"
-        const val EXTRA_AMBIENT_VOLUME = "ambient_volume"
-        const val EXTRA_AMBIENT_ACTIVE = "ambient_active"
-        const val EXTRA_MOOD = "mood"
-        const val EXTRA_MOOD_INTENSITY = "mood_intensity"
         const val EXTRA_BOOK_LANGUAGE = "book_language"
         const val EXTRA_LANGUAGE_LABEL = "language_label"
         const val EXTRA_VOICE_MODE = "voice_mode"
@@ -99,7 +90,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         private const val NOTIFICATION_ID = 4104
         private const val PREFS_AUDIO = "talevane_audio"
         private const val PREF_VOICE_VOLUME = "voice_volume"
-        private const val PREF_AMBIENT_VOLUME = "ambient_volume"
         private const val BUFFER_TARGET_CHUNKS = 3
     }
 
@@ -112,7 +102,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var defaultVoice: Voice? = null
     private lateinit var mediaSession: MediaSessionCompat
-    private lateinit var ambientSound: AmbientSoundEngine
     private lateinit var audioFocus: NarrationAudioFocus
     private var noisyReceiverRegistered = false
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -137,15 +126,12 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     private var highlightEnd = -1
     private var speechRate = 1.0f
     private var voiceVolume = 1f
-    private var ambientVolume = 0.45f
     private var spellingCorrectionEnabled = true
     private var currentBookLanguage = BookLanguage.AUTO
     private var effectiveBookLanguage = BookLanguage.SPANISH
     private var languageLabel = "Auto · Español"
     private var currentVoiceMode = VoiceMode.AUTO
     private var voiceProfileLabel = "Auto · sistema"
-    private var moodSnapshot = MoodSnapshot(ReadingMood.NEUTRAL, 0.15f, 0.25f)
-    private var lastMoodBucket = Int.MIN_VALUE
     private var lastReportedPosition = 0
     private var lastError: String? = null
     private val bookLoad = LatestBookLoad()
@@ -157,11 +143,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         voiceVolume = getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
             .getFloat(PREF_VOICE_VOLUME, 1f).coerceIn(0f, 1f)
-        ambientVolume = getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
-            .getFloat(PREF_AMBIENT_VOLUME, 0.45f)
-            .coerceIn(0f, 1f)
         spellingCorrectionEnabled = SpeechCorrectionPreference.get(this)
-        ambientSound = AmbientSoundEngine(applicationContext).apply { setVolume(ambientVolume) }
 
         audioFocus = NarrationAudioFocus(this, mainHandler) {
             if (pendingStart || isSpeaking || bookLoad.pending) pauseNarration()
@@ -216,20 +198,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     .edit().putFloat(PREF_VOICE_VOLUME, voiceVolume).apply()
                 if (pendingStart && ttsReady && currentContent.isNotBlank()) speakCurrent()
                 publishState()
-                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
-            }
-            ACTION_SET_AMBIENT_VOLUME -> {
-                ambientVolume = intent.getFloatExtra(EXTRA_AMBIENT_VOLUME, ambientVolume).coerceIn(0f, 1f)
-                getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
-                    .edit()
-                    .putFloat(PREF_AMBIENT_VOLUME, ambientVolume)
-                    .apply()
-                ambientSound.setVolume(ambientVolume)
-                if (isSpeaking && ambientVolume > 0f) {
-                    ambientSound.start(moodSnapshot.mood, moodSnapshot.intensity, ambientVolume)
-                }
-                publishState()
-                refreshNotification()
                 if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
             }
             ACTION_SET_VOICE_MODE -> {
@@ -290,7 +258,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         if (status != TextToSpeech.SUCCESS) {
             ttsReady = false
             lastError = "No se pudo iniciar la voz del dispositivo."
-            ambientSound.pause()
             publishState()
             refreshNotification()
             return
@@ -312,17 +279,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 if (chunk.generation != speechGeneration) return
                 mainHandler.post {
                     if (chunk.generation != speechGeneration || !pendingStart) return@post
-                    val wasSpeaking = isSpeaking
                     isSpeaking = true
                     lastError = null
-                    if (!wasSpeaking) {
-                        updateAmbientMood(force = true)
-                        if (ambientVolume > 0f) {
-                            ambientSound.start(moodSnapshot.mood, moodSnapshot.intensity, ambientVolume)
-                        }
-                    } else {
-                        updateAmbientMood()
-                    }
                     fillSpeechBuffer(chunk.generation)
                     updatePlaybackState()
                     publishState()
@@ -340,7 +298,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     lastReportedPosition = currentPosition
                     highlightStart = -1
                     highlightEnd = -1
-                    updateAmbientMood()
                     persistPosition()
 
                     if (!pendingStart) return@post
@@ -371,7 +328,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     if (generation != null && generation != speechGeneration) return@post
                     if (!pendingStart) {
                         isSpeaking = false
-                        ambientSound.pause()
                         updatePlaybackState()
                         publishState()
                         refreshNotification()
@@ -393,7 +349,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
                     if (kotlin.math.abs(absoluteStart - lastReportedPosition) >= 80) {
                         lastReportedPosition = absoluteStart
-                        updateAmbientMood()
                         persistPosition()
                     }
                     publishState()
@@ -480,7 +435,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         currentAuthor = book.author
         currentContent = book.content
         protectedSpeechTerms = protectedTerms
-        ambientSound.setBookIdentity(book.id, book.title, book.author)
         currentPosition = requestedPosition.coerceIn(0, currentContent.length)
         highlightStart = -1
         highlightEnd = -1
@@ -490,9 +444,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         effectiveBookLanguage = languageResolution.effective
         languageLabel = languageResolution.label
         lastReportedPosition = currentPosition
-        lastMoodBucket = Int.MIN_VALUE
-        moodSnapshot = MoodSnapshot(ReadingMood.NEUTRAL, 0.15f, 0.25f)
-        ambientSound.setMood(moodSnapshot.mood, moodSnapshot.intensity)
     }
 
     private fun applyLanguageAndVoiceProfile(): Boolean {
@@ -570,7 +521,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         speechGeneration += 1
         val generation = speechGeneration
         engine.stop()
-        ambientSound.pause()
         chunkPositions.clear()
         queuedOrPreparingStarts.clear()
         speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
@@ -734,7 +684,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         chunkPositions.clear()
         queuedOrPreparingStarts.clear()
         speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
-        ambientSound.pause()
         audioFocus.release()
         updatePlaybackState()
         publishState()
@@ -751,24 +700,11 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
         highlightStart = -1
         highlightEnd = -1
-        ambientSound.pause()
         audioFocus.release()
         lastError = message
         updatePlaybackState()
         publishState()
         refreshNotification()
-    }
-
-    private fun updateAmbientMood(force: Boolean = false) {
-        if (currentContent.isBlank()) return
-        val bucket = currentPosition / 900
-        if (!force && bucket == lastMoodBucket) return
-        moodSnapshot = MoodEngine.analyze(currentContent, currentPosition, moodSnapshot.mood)
-        lastMoodBucket = bucket
-        ambientSound.setMood(moodSnapshot.mood, moodSnapshot.intensity)
-        if (isSpeaking && ambientVolume > 0f) {
-            ambientSound.start(moodSnapshot.mood, moodSnapshot.intensity, ambientVolume)
-        }
     }
 
     private fun pauseNarration() {
@@ -782,7 +718,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         isSpeaking = false
         highlightStart = -1
         highlightEnd = -1
-        ambientSound.pause()
         audioFocus.release()
         persistPosition()
         updatePlaybackState()
@@ -810,7 +745,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         isSpeaking = false
         highlightStart = -1
         highlightEnd = -1
-        ambientSound.pause()
         audioFocus.release()
         persistPosition()
         updatePlaybackState()
@@ -873,7 +807,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 "Narración de Talevane",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Controles para narración y ambiente adaptativo de Talevane."
+                description = "Controles para narración de Talevane."
             }
         )
     }
@@ -918,7 +852,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
         val statusText = when {
             lastError != null -> lastError
-            isSpeaking -> "${moodSnapshot.mood.label} · $languageLabel · $voiceProfileLabel · ${"%.1f".format(speechRate)}×"
+            isSpeaking -> "$languageLabel · $voiceProfileLabel · ${"%.1f".format(speechRate)}×"
             currentBookId >= 0 -> "En pausa · $languageLabel · $voiceProfileLabel"
             else -> "Preparando narración…"
         }
@@ -992,10 +926,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 .putExtra(EXTRA_READY, ttsReady)
                 .putExtra(EXTRA_ERROR, lastError)
                 .putExtra(EXTRA_VOICE_VOLUME, voiceVolume)
-                .putExtra(EXTRA_AMBIENT_VOLUME, ambientVolume)
-                .putExtra(EXTRA_AMBIENT_ACTIVE, isSpeaking && ambientVolume > 0f)
-                .putExtra(EXTRA_MOOD, moodSnapshot.mood.name)
-                .putExtra(EXTRA_MOOD_INTENSITY, moodSnapshot.intensity)
                 .putExtra(EXTRA_BOOK_LANGUAGE, currentBookLanguage.name)
                 .putExtra(EXTRA_LANGUAGE_LABEL, languageLabel)
                 .putExtra(EXTRA_VOICE_MODE, currentVoiceMode.name)
@@ -1014,7 +944,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             unregisterReceiver(noisyReceiver)
             noisyReceiverRegistered = false
         }
-        ambientSound.release()
         audioFocus.release()
         mediaSession.release()
         chunkPositions.clear()
