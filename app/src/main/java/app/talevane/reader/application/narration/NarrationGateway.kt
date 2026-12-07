@@ -1,6 +1,5 @@
 package app.talevane.reader.application.narration
 
-import app.talevane.reader.mood.ReadingMood
 import app.talevane.reader.language.BookLanguage
 import app.talevane.reader.speech.VoiceMode
 import kotlinx.coroutines.flow.Flow
@@ -15,11 +14,7 @@ data class NarrationState(
     val ready: Boolean = false,
     val error: String? = null,
     val voiceVolume: Float = 1f,
-    val ambientVolume: Float = 0.45f,
-    val ambientActive: Boolean = false,
     val spellingCorrectionEnabled: Boolean = true,
-    val mood: ReadingMood? = null,
-    val moodIntensity: Float = 0.15f,
     val bookLanguage: BookLanguage? = null,
     val languageLabel: String = "Auto · Español",
     val voiceLabel: String = "Auto · sistema",
@@ -41,7 +36,6 @@ interface NarrationGateway {
     fun stop()
     fun setRate(rate: Float)
     fun setVoiceVolume(volume: Float)
-    fun setAmbientVolume(volume: Float)
     fun setVoiceMode(bookId: Long, mode: VoiceMode, effectiveLanguage: BookLanguage)
     fun setBookLanguage(bookId: Long, language: BookLanguage)
     fun setSpellingCorrection(enabled: Boolean)
