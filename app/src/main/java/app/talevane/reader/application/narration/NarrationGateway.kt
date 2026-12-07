@@ -14,6 +14,10 @@ data class NarrationState(
     val ready: Boolean = false,
     val error: String? = null,
     val voiceVolume: Float = 1f,
+    val musicEnabled: Boolean = false,
+    val musicVolume: Float = 0.15f,
+    val musicAvailable: Boolean = false,
+    val musicError: String? = null,
     val spellingCorrectionEnabled: Boolean = true,
     val bookLanguage: BookLanguage? = null,
     val languageLabel: String = "Auto · Español",
@@ -36,6 +40,8 @@ interface NarrationGateway {
     fun stop()
     fun setRate(rate: Float)
     fun setVoiceVolume(volume: Float)
+    fun setMusic(enabled: Boolean, volume: Float)
+    fun refreshMusic()
     fun setVoiceMode(bookId: Long, mode: VoiceMode, effectiveLanguage: BookLanguage)
     fun setBookLanguage(bookId: Long, language: BookLanguage)
     fun setSpellingCorrection(enabled: Boolean)
