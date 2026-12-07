@@ -151,6 +151,10 @@ class ReaderViewModel(
             manualPosition = nextManualPosition,
             speechRate = if (belongsToCurrentBook) state.rate else current.speechRate,
             voiceVolume = state.voiceVolume,
+            musicEnabled = state.musicEnabled,
+            musicVolume = state.musicVolume,
+            musicAvailable = state.musicAvailable,
+            musicError = state.musicError,
             spellingCorrectionEnabled = state.spellingCorrectionEnabled,
             bookLanguage = if (belongsToCurrentBook) {
                 state.bookLanguage ?: current.bookLanguage
@@ -265,6 +269,20 @@ class ReaderViewModel(
         _state.value = _state.value.copy(voiceVolume = next)
         narrationUseCases.setVoiceVolume(next)
     }
+
+    fun setMusicEnabled(enabled: Boolean) {
+        val next = _state.value.copy(musicEnabled = enabled)
+        _state.value = next
+        narrationUseCases.setMusic(enabled, next.musicVolume)
+    }
+
+    fun adjustMusicVolume(delta: Float) {
+        val next = _state.value.copy(musicVolume = (_state.value.musicVolume + delta).coerceIn(0f, 1f))
+        _state.value = next
+        narrationUseCases.setMusic(next.musicEnabled, next.musicVolume)
+    }
+
+    fun refreshMusic() = narrationUseCases.refreshMusic()
 
     fun setSpellingCorrection(enabled: Boolean) {
         _state.value = _state.value.copy(spellingCorrectionEnabled = enabled)
