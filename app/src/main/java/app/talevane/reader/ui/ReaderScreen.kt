@@ -1,5 +1,7 @@
 package app.talevane.reader.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,6 +23,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.talevane.reader.application.library.BookLibrary
+import app.talevane.reader.audio.LocalMusicFile
 import app.talevane.reader.chapters.BookChapter
 import app.talevane.reader.chapters.BookStructure
 import app.talevane.reader.library.BookPresenter
@@ -30,6 +33,7 @@ import app.talevane.reader.presentation.reader.ReaderViewModelFactory
 import app.talevane.reader.reading.CanonicalTextNavigation
 import app.talevane.reader.reading.ReadingChunker
 import app.talevane.reader.speech.VoiceMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -57,6 +61,26 @@ internal fun ReaderScreen(repository: BookLibrary, bookId: Long, back: () -> Uni
         factory = factory
     )
     val state by readerViewModel.state.collectAsState()
+    var importingMusic by remember { mutableStateOf(false) }
+    var musicImportError by remember { mutableStateOf<String?>(null) }
+    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !importingMusic) {
+            importingMusic = true
+            musicImportError = null
+            scope.launch {
+                try {
+                    LocalMusicFile.importAudio(appContext, uri)
+                    readerViewModel.refreshMusic()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    musicImportError = "No se pudo importar el audio. Usa un archivo válido de hasta 64 MB."
+                } finally {
+                    importingMusic = false
+                }
+            }
+        }
+    }
 
     var restored by remember(bookId) { mutableStateOf(false) }
     var showChapters by rememberSaveable { mutableStateOf(false) }
@@ -326,6 +350,39 @@ internal fun ReaderScreen(repository: BookLibrary, bookId: Long, back: () -> Uni
                     IconButton(onClick = { readerViewModel.adjustVoiceVolume(0.1f) }) {
                         Icon(Icons.Default.Add, "Subir volumen de voz")
                     }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Música relajante", style = MaterialTheme.typography.titleSmall)
+                        Text("Opcional · acompaña la narración", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Switch(
+                        checked = state.musicEnabled,
+                        enabled = state.musicAvailable && !importingMusic,
+                        onCheckedChange = readerViewModel::setMusicEnabled
+                    )
+                }
+                OutlinedButton(
+                    onClick = { musicPicker.launch(arrayOf("audio/*")) },
+                    enabled = !importingMusic,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (importingMusic) "Importando…" else if (state.musicAvailable) "Cambiar audio local" else "Elegir audio local")
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Volumen de música", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    IconButton(enabled = state.musicAvailable, onClick = { readerViewModel.adjustMusicVolume(-0.05f) }) {
+                        Icon(Icons.Default.Remove, "Bajar volumen de música")
+                    }
+                    Text("${(state.musicVolume * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge)
+                    IconButton(enabled = state.musicAvailable, onClick = { readerViewModel.adjustMusicVolume(0.05f) }) {
+                        Icon(Icons.Default.Add, "Subir volumen de música")
+                    }
+                }
+                (musicImportError ?: state.musicError)?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
