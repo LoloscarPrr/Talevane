@@ -30,6 +30,15 @@ object NarrationClient {
             .putExtra(NarrationService.EXTRA_VOICE_VOLUME, volume.coerceIn(0f, 1f)))
     }
 
+    fun setMusic(context: Context, enabled: Boolean, volume: Float) {
+        context.startService(Intent(context, NarrationService::class.java)
+            .setAction(NarrationService.ACTION_SET_MUSIC)
+            .putExtra(NarrationService.EXTRA_MUSIC_ENABLED, enabled)
+            .putExtra(NarrationService.EXTRA_MUSIC_VOLUME, volume))
+    }
+
+    fun refreshMusic(context: Context) = send(context, NarrationService.ACTION_REFRESH_MUSIC)
+
     fun setVoiceMode(
         context: Context,
         bookId: Long,
