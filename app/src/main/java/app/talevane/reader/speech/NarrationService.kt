@@ -27,6 +27,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import app.talevane.reader.MainActivity
 import app.talevane.reader.R
+import app.talevane.reader.audio.LocalMusicFile
+import app.talevane.reader.audio.RelaxingMusicPlayer
+import app.talevane.reader.audio.MusicPlaybackPolicy
 import app.talevane.reader.data.BookEntity
 import app.talevane.reader.data.TalevaneDatabase
 import app.talevane.reader.language.BookLanguage
@@ -63,6 +66,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_STOP = "app.talevane.reader.action.NARRATION_STOP"
         const val ACTION_SET_RATE = "app.talevane.reader.action.NARRATION_RATE"
         const val ACTION_SET_VOICE_VOLUME = "app.talevane.reader.action.VOICE_VOLUME"
+        const val ACTION_SET_MUSIC = "app.talevane.reader.action.SET_MUSIC"
+        const val ACTION_REFRESH_MUSIC = "app.talevane.reader.action.REFRESH_MUSIC"
         const val ACTION_SET_VOICE_MODE = "app.talevane.reader.action.VOICE_MODE"
         const val ACTION_SET_BOOK_LANGUAGE = "app.talevane.reader.action.BOOK_LANGUAGE"
         const val ACTION_SET_SPELLING_CORRECTION = "app.talevane.reader.action.SPELLING_CORRECTION"
@@ -80,6 +85,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         const val EXTRA_READY = "ready"
         const val EXTRA_ERROR = "error"
         const val EXTRA_VOICE_VOLUME = "voice_volume"
+        const val EXTRA_MUSIC_ENABLED = "music_enabled"
+        const val EXTRA_MUSIC_VOLUME = "music_volume"
+        const val EXTRA_MUSIC_AVAILABLE = "music_available"
+        const val EXTRA_MUSIC_ERROR = "music_error"
         const val EXTRA_BOOK_LANGUAGE = "book_language"
         const val EXTRA_LANGUAGE_LABEL = "language_label"
         const val EXTRA_VOICE_MODE = "voice_mode"
@@ -103,6 +112,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     private var defaultVoice: Voice? = null
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var audioFocus: NarrationAudioFocus
+    private lateinit var musicPlayer: RelaxingMusicPlayer
+    private var musicEnabled = false
+    private var musicVolume = 0.15f
+    private var musicError: String? = null
     private var noisyReceiverRegistered = false
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -143,6 +156,15 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         voiceVolume = getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
             .getFloat(PREF_VOICE_VOLUME, 1f).coerceIn(0f, 1f)
+        val musicPrefs = getSharedPreferences("talevane_relaxing_music", MODE_PRIVATE)
+        musicEnabled = musicPrefs.getBoolean(EXTRA_MUSIC_ENABLED, false)
+        musicVolume = MusicPlaybackPolicy.volume(musicPrefs.getFloat(EXTRA_MUSIC_VOLUME, 0.15f))
+        musicPlayer = RelaxingMusicPlayer {
+            musicEnabled = false
+            musicError = "No se pudo reproducir el audio. Selecciona otro archivo."
+            saveMusicPreferences()
+            publishState()
+        }
         spellingCorrectionEnabled = SpeechCorrectionPreference.get(this)
 
         audioFocus = NarrationAudioFocus(this, mainHandler) {
@@ -197,6 +219,22 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
                     .edit().putFloat(PREF_VOICE_VOLUME, voiceVolume).apply()
                 if (pendingStart && ttsReady && currentContent.isNotBlank()) speakCurrent()
+                publishState()
+                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
+            }
+            ACTION_SET_MUSIC -> {
+                musicEnabled = intent.getBooleanExtra(EXTRA_MUSIC_ENABLED, musicEnabled)
+                musicVolume = MusicPlaybackPolicy.volume(intent.getFloatExtra(EXTRA_MUSIC_VOLUME, musicVolume))
+                musicError = null
+                saveMusicPreferences()
+                syncMusic()
+                publishState()
+                if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
+            }
+            ACTION_REFRESH_MUSIC -> {
+                musicPlayer.stop()
+                musicError = null
+                syncMusic()
                 publishState()
                 if (currentBookId < 0 && !isSpeaking && !bookLoad.pending) stopSelf(startId)
             }
@@ -281,6 +319,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     if (chunk.generation != speechGeneration || !pendingStart) return@post
                     isSpeaking = true
                     lastError = null
+                    syncMusic()
                     fillSpeechBuffer(chunk.generation)
                     updatePlaybackState()
                     publishState()
@@ -328,6 +367,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     if (generation != null && generation != speechGeneration) return@post
                     if (!pendingStart) {
                         isSpeaking = false
+                        musicPlayer.stop()
                         updatePlaybackState()
                         publishState()
                         refreshNotification()
@@ -676,6 +716,16 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         return utteranceId.removePrefix("talevane-").substringBefore('-').toLongOrNull()
     }
 
+    private fun saveMusicPreferences() {
+        getSharedPreferences("talevane_relaxing_music", MODE_PRIVATE).edit()
+            .putBoolean(EXTRA_MUSIC_ENABLED, musicEnabled)
+            .putFloat(EXTRA_MUSIC_VOLUME, musicVolume).apply()
+    }
+
+    private fun syncMusic() {
+        musicPlayer.sync(LocalMusicFile.file(this), musicEnabled, isSpeaking && pendingStart, musicVolume)
+    }
+
     private fun finishNarration() {
         pendingStart = false
         isSpeaking = false
@@ -684,6 +734,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         chunkPositions.clear()
         queuedOrPreparingStarts.clear()
         speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
+        musicPlayer.stop()
         audioFocus.release()
         updatePlaybackState()
         publishState()
@@ -700,6 +751,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
         highlightStart = -1
         highlightEnd = -1
+        musicPlayer.stop()
         audioFocus.release()
         lastError = message
         updatePlaybackState()
@@ -718,6 +770,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         isSpeaking = false
         highlightStart = -1
         highlightEnd = -1
+        musicPlayer.stop()
         audioFocus.release()
         persistPosition()
         updatePlaybackState()
@@ -745,6 +798,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         isSpeaking = false
         highlightStart = -1
         highlightEnd = -1
+        musicPlayer.stop()
         audioFocus.release()
         persistPosition()
         updatePlaybackState()
@@ -926,6 +980,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 .putExtra(EXTRA_READY, ttsReady)
                 .putExtra(EXTRA_ERROR, lastError)
                 .putExtra(EXTRA_VOICE_VOLUME, voiceVolume)
+                .putExtra(EXTRA_MUSIC_ENABLED, musicEnabled)
+                .putExtra(EXTRA_MUSIC_VOLUME, musicVolume)
+                .putExtra(EXTRA_MUSIC_AVAILABLE, LocalMusicFile.file(this).isFile)
+                .putExtra(EXTRA_MUSIC_ERROR, musicError)
                 .putExtra(EXTRA_BOOK_LANGUAGE, currentBookLanguage.name)
                 .putExtra(EXTRA_LANGUAGE_LABEL, languageLabel)
                 .putExtra(EXTRA_VOICE_MODE, currentVoiceMode.name)
@@ -944,6 +1002,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             unregisterReceiver(noisyReceiver)
             noisyReceiverRegistered = false
         }
+        musicPlayer.stop()
         audioFocus.release()
         mediaSession.release()
         chunkPositions.clear()
