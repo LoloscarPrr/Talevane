@@ -13,9 +13,6 @@ import app.talevane.reader.application.reader.ReaderUseCases
 import app.talevane.reader.library.BookPresenter
 import app.talevane.reader.language.BookLanguage
 import app.talevane.reader.language.BookLanguageDetector
-import app.talevane.reader.mood.MoodEngine
-import app.talevane.reader.mood.MoodSnapshot
-import app.talevane.reader.mood.ReadingMood
 import app.talevane.reader.speech.AndroidNarrationGateway
 import app.talevane.reader.speech.AuthorVoiceProfile
 import app.talevane.reader.speech.VoiceMode
@@ -40,7 +37,6 @@ class ReaderViewModel(
     )
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
-    private var lastMoodBucket = Int.MIN_VALUE
 
     init {
         observeNarration()
@@ -81,8 +77,6 @@ class ReaderViewModel(
                 speaking = false
             )
             val preferences = narrationUseCases.preferences(loaded.id)
-            val mood = MoodEngine.analyze(loaded.content, loaded.progressChars)
-            lastMoodBucket = resumePosition / 900
 
             _state.value = _state.value.copy(
                 loadingBook = false,
@@ -92,7 +86,6 @@ class ReaderViewModel(
                 bookLanguage = preferences.bookLanguage,
                 voiceMode = preferences.voiceMode,
                 spellingCorrectionEnabled = preferences.spellingCorrectionEnabled,
-                localMood = mood,
                 narration = _state.value.narration.copy(position = resumePosition)
             )
 
@@ -141,11 +134,7 @@ class ReaderViewModel(
             ready = state.ready,
             error = state.error,
             voiceVolume = state.voiceVolume,
-            ambientVolume = state.ambientVolume,
-            ambientActive = state.ambientActive,
             spellingCorrectionEnabled = state.spellingCorrectionEnabled,
-            mood = state.mood,
-            moodIntensity = state.moodIntensity,
             languageLabel = state.languageLabel,
             voiceLabel = state.voiceLabel
         )
@@ -162,7 +151,6 @@ class ReaderViewModel(
             manualPosition = nextManualPosition,
             speechRate = if (belongsToCurrentBook) state.rate else current.speechRate,
             voiceVolume = state.voiceVolume,
-            ambientVolume = state.ambientVolume,
             spellingCorrectionEnabled = state.spellingCorrectionEnabled,
             bookLanguage = if (belongsToCurrentBook) {
                 state.bookLanguage ?: current.bookLanguage
@@ -193,17 +181,6 @@ class ReaderViewModel(
         )
     }
 
-    fun moodSnapshot(state: ReaderUiState = _state.value): MoodSnapshot {
-        if (isActiveBook(state) && state.narration.mood != null) {
-            return MoodSnapshot(
-                mood = state.narration.mood,
-                intensity = state.narration.moodIntensity,
-                confidence = 1f
-            )
-        }
-        return state.localMood ?: MoodSnapshot(ReadingMood.NEUTRAL, 0.15f, 0.25f)
-    }
-
     fun voiceLabel(author: String, state: ReaderUiState = _state.value): String {
         if (isActiveBook(state)) return state.narration.voiceLabel
         return when (state.voiceMode) {
@@ -229,24 +206,11 @@ class ReaderViewModel(
         val book = current.book ?: return
         val safePosition = position.coerceIn(0, book.content.length)
         _state.value = current.copy(manualPosition = safePosition)
-        refreshLocalMoodIfNeeded(safePosition)
         if (persist) {
             viewModelScope.launch {
                 readerUseCases.saveReadingProgress(book.id, safePosition)
             }
         }
-    }
-
-    private fun refreshLocalMoodIfNeeded(position: Int) {
-        val current = _state.value
-        val book = current.book ?: return
-        if (isActiveBook(current)) return
-        val bucket = position / 900
-        if (bucket == lastMoodBucket) return
-        lastMoodBucket = bucket
-        val previous = current.localMood?.mood
-        val snapshot = MoodEngine.analyze(book.content, position, previous)
-        _state.value = _state.value.copy(localMood = snapshot)
     }
 
     fun toggleBookmark() {
@@ -300,14 +264,6 @@ class ReaderViewModel(
         val next = (_state.value.voiceVolume + delta).coerceIn(0f, 1f)
         _state.value = _state.value.copy(voiceVolume = next)
         narrationUseCases.setVoiceVolume(next)
-    }
-
-    fun previewAmbientVolume(volume: Float) {
-        _state.value = _state.value.copy(ambientVolume = volume.coerceIn(0f, 1f))
-    }
-
-    fun commitAmbientVolume() {
-        narrationUseCases.setAmbientVolume(_state.value.ambientVolume)
     }
 
     fun setSpellingCorrection(enabled: Boolean) {
