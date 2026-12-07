@@ -20,7 +20,6 @@
         android:theme="@style/Theme.Talevane">
 
         <activity android:name=".speech.VoiceLabActivity" android:exported="false" />
-        <activity android:name=".audio.OrchestralPackActivity" android:exported="false" />
 
         <activity
             android:name=".MainActivity"
