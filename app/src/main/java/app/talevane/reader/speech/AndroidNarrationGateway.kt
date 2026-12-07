@@ -9,7 +9,6 @@ import app.talevane.reader.application.narration.NarrationGateway
 import app.talevane.reader.application.narration.NarrationPreferences
 import app.talevane.reader.application.narration.NarrationState
 import app.talevane.reader.language.BookLanguage
-import app.talevane.reader.mood.ReadingMood
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -64,10 +63,6 @@ class AndroidNarrationGateway(context: Context) : NarrationGateway {
         NarrationClient.setVoiceVolume(appContext, volume)
     }
 
-    override fun setAmbientVolume(volume: Float) {
-        NarrationClient.setAmbientVolume(appContext, volume)
-    }
-
     override fun setVoiceMode(bookId: Long, mode: VoiceMode, effectiveLanguage: BookLanguage) {
         NarrationClient.setVoiceMode(appContext, bookId, mode, effectiveLanguage)
     }
@@ -81,9 +76,6 @@ class AndroidNarrationGateway(context: Context) : NarrationGateway {
     }
 
     private fun Intent.toNarrationState(): NarrationState {
-        val mood = getStringExtra(NarrationService.EXTRA_MOOD)?.let { value ->
-            runCatching { ReadingMood.valueOf(value) }.getOrNull()
-        }
         val voiceMode = getStringExtra(NarrationService.EXTRA_VOICE_MODE)?.let { raw ->
             runCatching { VoiceMode.valueOf(raw) }.getOrNull()
         }
@@ -101,11 +93,7 @@ class AndroidNarrationGateway(context: Context) : NarrationGateway {
             ready = getBooleanExtra(NarrationService.EXTRA_READY, false),
             error = getStringExtra(NarrationService.EXTRA_ERROR),
             voiceVolume = getFloatExtra(NarrationService.EXTRA_VOICE_VOLUME, 1f),
-            ambientVolume = getFloatExtra(NarrationService.EXTRA_AMBIENT_VOLUME, 0.45f),
-            ambientActive = getBooleanExtra(NarrationService.EXTRA_AMBIENT_ACTIVE, false),
             spellingCorrectionEnabled = getBooleanExtra(NarrationService.EXTRA_CORRECT_OBVIOUS_TYPOS, true),
-            mood = mood,
-            moodIntensity = getFloatExtra(NarrationService.EXTRA_MOOD_INTENSITY, 0.15f),
             bookLanguage = bookLanguage,
             languageLabel = getStringExtra(NarrationService.EXTRA_LANGUAGE_LABEL) ?: "Auto · Español",
             voiceLabel = getStringExtra(NarrationService.EXTRA_VOICE_LABEL) ?: "Auto · sistema",
