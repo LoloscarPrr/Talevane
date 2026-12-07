@@ -7,16 +7,18 @@ import java.io.File
 /** Main-thread-only player. The narration service owns the single audio-focus request. */
 internal class RelaxingMusicPlayer(private val onFailure: () -> Unit) {
     private var player: MediaPlayer? = null
+    private var ready = false
+    private var desiredVolume = 0f
 
     fun sync(file: File, enabled: Boolean, speaking: Boolean, volume: Float) {
         if (!MusicPlaybackPolicy.shouldPlay(enabled, speaking, file.isFile, volume)) {
             stop()
             return
         }
-        val level = MusicPlaybackPolicy.volume(volume)
+        desiredVolume = MusicPlaybackPolicy.volume(volume)
         player?.let {
             try {
-                it.setVolume(level, level)
+                if (ready) it.setVolume(desiredVolume, desiredVolume)
             } catch (_: RuntimeException) {
                 fail()
             }
@@ -29,11 +31,14 @@ internal class RelaxingMusicPlayer(private val onFailure: () -> Unit) {
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             next.setDataSource(file.absolutePath)
-            next.isLooping = true
-            next.setVolume(level, level)
             next.setOnPreparedListener { prepared ->
                 if (player === prepared) {
-                    try { prepared.start() } catch (_: RuntimeException) { fail() }
+                    try {
+                        ready = true
+                        prepared.isLooping = true
+                        prepared.setVolume(desiredVolume, desiredVolume)
+                        prepared.start()
+                    } catch (_: RuntimeException) { fail() }
                 }
             }
             next.setOnErrorListener { failed, _, _ ->
@@ -54,6 +59,7 @@ internal class RelaxingMusicPlayer(private val onFailure: () -> Unit) {
     fun stop() {
         val previous = player
         player = null
+        ready = false
         previous?.let { runCatching { it.release() } }
     }
 }
