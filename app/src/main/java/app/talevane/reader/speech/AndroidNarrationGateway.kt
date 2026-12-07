@@ -63,6 +63,14 @@ class AndroidNarrationGateway(context: Context) : NarrationGateway {
         NarrationClient.setVoiceVolume(appContext, volume)
     }
 
+    override fun setMusic(enabled: Boolean, volume: Float) {
+        NarrationClient.setMusic(appContext, enabled, volume)
+    }
+
+    override fun refreshMusic() {
+        NarrationClient.refreshMusic(appContext)
+    }
+
     override fun setVoiceMode(bookId: Long, mode: VoiceMode, effectiveLanguage: BookLanguage) {
         NarrationClient.setVoiceMode(appContext, bookId, mode, effectiveLanguage)
     }
@@ -93,6 +101,10 @@ class AndroidNarrationGateway(context: Context) : NarrationGateway {
             ready = getBooleanExtra(NarrationService.EXTRA_READY, false),
             error = getStringExtra(NarrationService.EXTRA_ERROR),
             voiceVolume = getFloatExtra(NarrationService.EXTRA_VOICE_VOLUME, 1f),
+            musicEnabled = getBooleanExtra(NarrationService.EXTRA_MUSIC_ENABLED, false),
+            musicVolume = getFloatExtra(NarrationService.EXTRA_MUSIC_VOLUME, 0.15f),
+            musicAvailable = getBooleanExtra(NarrationService.EXTRA_MUSIC_AVAILABLE, false),
+            musicError = getStringExtra(NarrationService.EXTRA_MUSIC_ERROR),
             spellingCorrectionEnabled = getBooleanExtra(NarrationService.EXTRA_CORRECT_OBVIOUS_TYPOS, true),
             bookLanguage = bookLanguage,
             languageLabel = getStringExtra(NarrationService.EXTRA_LANGUAGE_LABEL) ?: "Auto · Español",
