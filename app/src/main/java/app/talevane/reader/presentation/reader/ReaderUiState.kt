@@ -32,6 +32,10 @@ data class ReaderUiState(
     val manualPosition: Int = 0,
     val speechRate: Float = 1.0f,
     val voiceVolume: Float = 1f,
+    val musicEnabled: Boolean = false,
+    val musicVolume: Float = 0.15f,
+    val musicAvailable: Boolean = false,
+    val musicError: String? = null,
     val spellingCorrectionEnabled: Boolean = true,
     val bookLanguage: BookLanguage = BookLanguage.AUTO,
     val voiceMode: VoiceMode = VoiceMode.AUTO
