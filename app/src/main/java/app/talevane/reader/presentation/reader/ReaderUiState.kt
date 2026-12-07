@@ -3,8 +3,6 @@ package app.talevane.reader.presentation.reader
 import app.talevane.reader.chapters.BookStructure
 import app.talevane.reader.data.BookEntity
 import app.talevane.reader.language.BookLanguage
-import app.talevane.reader.mood.MoodSnapshot
-import app.talevane.reader.mood.ReadingMood
 import app.talevane.reader.reading.ReadingChunk
 import app.talevane.reader.speech.VoiceMode
 
@@ -18,11 +16,7 @@ data class NarrationUiState(
     val ready: Boolean = false,
     val error: String? = null,
     val voiceVolume: Float = 1f,
-    val ambientVolume: Float = 0.45f,
-    val ambientActive: Boolean = false,
     val spellingCorrectionEnabled: Boolean = true,
-    val mood: ReadingMood? = null,
-    val moodIntensity: Float = 0.15f,
     val languageLabel: String = "Auto · Español",
     val voiceLabel: String = "Auto · sistema"
 )
@@ -38,9 +32,7 @@ data class ReaderUiState(
     val manualPosition: Int = 0,
     val speechRate: Float = 1.0f,
     val voiceVolume: Float = 1f,
-    val ambientVolume: Float = 0.45f,
     val spellingCorrectionEnabled: Boolean = true,
     val bookLanguage: BookLanguage = BookLanguage.AUTO,
-    val voiceMode: VoiceMode = VoiceMode.AUTO,
-    val localMood: MoodSnapshot? = null
+    val voiceMode: VoiceMode = VoiceMode.AUTO
 )
