@@ -32,6 +32,14 @@ class SetVoiceVolume(private val gateway: NarrationGateway) {
     operator fun invoke(volume: Float) = gateway.setVoiceVolume(volume)
 }
 
+class SetRelaxingMusic(private val gateway: NarrationGateway) {
+    operator fun invoke(enabled: Boolean, volume: Float) = gateway.setMusic(enabled, volume)
+}
+
+class RefreshRelaxingMusic(private val gateway: NarrationGateway) {
+    operator fun invoke() = gateway.refreshMusic()
+}
+
 class SelectVoiceMode(private val gateway: NarrationGateway) {
     operator fun invoke(bookId: Long, mode: VoiceMode, effectiveLanguage: BookLanguage) =
         gateway.setVoiceMode(bookId, mode, effectiveLanguage)
@@ -54,6 +62,8 @@ data class NarrationUseCases(
     val stop: StopNarration,
     val setRate: SetNarrationRate,
     val setVoiceVolume: SetVoiceVolume,
+    val setMusic: SetRelaxingMusic,
+    val refreshMusic: RefreshRelaxingMusic,
     val selectVoiceMode: SelectVoiceMode,
     val setBookLanguage: SetBookLanguage,
     val setSpellingCorrection: SetSpellingCorrection
@@ -67,6 +77,8 @@ data class NarrationUseCases(
             stop = StopNarration(gateway),
             setRate = SetNarrationRate(gateway),
             setVoiceVolume = SetVoiceVolume(gateway),
+            setMusic = SetRelaxingMusic(gateway),
+            refreshMusic = RefreshRelaxingMusic(gateway),
             selectVoiceMode = SelectVoiceMode(gateway),
             setBookLanguage = SetBookLanguage(gateway),
             setSpellingCorrection = SetSpellingCorrection(gateway)
