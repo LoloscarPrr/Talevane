@@ -48,8 +48,9 @@ internal class NarrationQueue(private val capacity: Int = 3) {
         id?.let(utterances::get)?.takeIf { isCurrent(it.generation) }
 
     fun complete(id: String?): SpeechChunk? {
-        val chunk = lookup(id) ?: return null
-        utterances.remove(id)
+        val key = id ?: return null
+        val chunk = lookup(key) ?: return null
+        utterances.remove(key)
         reservedStarts.remove(chunk.requestedStart)
         return chunk
     }
