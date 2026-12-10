@@ -31,7 +31,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 class NarrationService : Service(), TextToSpeech.OnInitListener {
 
@@ -73,14 +72,12 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
         private const val PREFS_AUDIO = "talevane_audio"
         private const val PREF_VOICE_VOLUME = "voice_volume"
-        private const val BUFFER_TARGET_CHUNKS = 3
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val dao by lazy { TalevaneDatabase.get(this).bookDao() }
-    private val chunkPositions = ConcurrentHashMap<String, SpeechChunk>()
-    private val queuedOrPreparingStarts = mutableSetOf<Int>()
+    private val queue = NarrationQueue()
 
     private var tts: TextToSpeech? = null
     private var defaultVoice: Voice? = null
@@ -123,8 +120,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     private var lastError: String? = null
     private val bookLoad = LatestBookLoad()
     private var bookLoadJob: Job? = null
-    private var speechGeneration = 0L
-    private var speechBufferTailPosition = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -284,10 +279,9 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         applyLanguageAndVoiceProfile()
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                val chunk = utteranceId?.let(chunkPositions::get) ?: return
-                if (chunk.generation != speechGeneration) return
                 mainHandler.post {
-                    if (chunk.generation != speechGeneration || !pendingStart) return@post
+                    val chunk = queue.lookup(utteranceId) ?: return@post
+                    if (!pendingStart) return@post
                     isSpeaking = true
                     lastError = null
                     syncMusic()
@@ -299,11 +293,9 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             }
 
             override fun onDone(utteranceId: String?) {
-                val chunk = utteranceId?.let(chunkPositions::remove) ?: return
-                if (chunk.generation != speechGeneration) return
                 mainHandler.post {
-                    if (chunk.generation != speechGeneration) return@post
-                    queuedOrPreparingStarts.remove(chunk.requestedStart)
+                    if (!pendingStart) return@post
+                    val chunk = queue.complete(utteranceId) ?: return@post
                     currentPosition = chunk.end.coerceAtMost(currentContent.length)
                     lastReportedPosition = currentPosition
                     highlightStart = -1
@@ -311,8 +303,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     persistPosition()
 
                     if (!pendingStart) return@post
-                    val exhausted = speechBufferTailPosition >= currentContent.length
-                    if (currentPosition >= currentContent.length || (exhausted && queuedOrPreparingStarts.isEmpty())) {
+                    val exhausted = queue.tail >= currentContent.length
+                    if (currentPosition >= currentContent.length || (exhausted && queue.isEmpty)) {
                         finishNarration()
                     } else {
                         fillSpeechBuffer(chunk.generation)
@@ -321,35 +313,25 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             }
 
             override fun onError(utteranceId: String?) {
-                val chunk = utteranceId?.let(chunkPositions::remove)
-                val generation = chunk?.generation ?: utteranceGeneration(utteranceId)
-                if (generation != null && generation != speechGeneration) return
                 mainHandler.post {
-                    if (generation != null && generation != speechGeneration) return@post
-                    chunk?.let { queuedOrPreparingStarts.remove(it.requestedStart) }
+                    if (!pendingStart) return@post
+                    queue.complete(utteranceId) ?: return@post
                     failNarration("La narración se detuvo por un error del motor de voz.")
                 }
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                val generation = utteranceGeneration(utteranceId)
-                if (generation != null && generation != speechGeneration) return
                 mainHandler.post {
-                    if (generation != null && generation != speechGeneration) return@post
-                    if (!pendingStart) {
-                        isSpeaking = false
-                        musicPlayer.stop()
-                        updatePlaybackState()
-                        publishState()
-                        refreshNotification()
-                    }
+                    if (!pendingStart || queue.lookup(utteranceId) == null) return@post
+                    // An unexpected stop of current speech requires a manual resume.
+                    pauseNarration()
                 }
             }
 
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                val chunk = utteranceId?.let(chunkPositions::get) ?: return
                 mainHandler.post {
-                    if (chunk.generation != speechGeneration || !pendingStart) return@post
+                    val chunk = queue.lookup(utteranceId) ?: return@post
+                    if (!pendingStart) return@post
                     val sourceStart = chunk.sourceOffset(start)
                     val sourceEnd = chunk.sourceOffset(end)
                     val absoluteStart = (chunk.start + sourceStart).coerceIn(chunk.start, chunk.end)
@@ -529,12 +511,8 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         val engine = tts ?: return
         if (!ttsReady || currentContent.isBlank()) return
 
-        speechGeneration += 1
-        val generation = speechGeneration
+        val generation = queue.reset(currentPosition.coerceIn(0, currentContent.length))
         engine.stop()
-        chunkPositions.clear()
-        queuedOrPreparingStarts.clear()
-        speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
         engine.setSpeechRate(speechRate)
         if (!applyLanguageAndVoiceProfile()) {
             failNarration(lastError ?: "No hay una voz compatible con el idioma de este libro.")
@@ -547,7 +525,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         pendingStart = true
 
         queueNextChunk(
-            startPosition = speechBufferTailPosition,
+            startPosition = queue.tail,
             generation = generation,
             fastStart = true,
             queueMode = TextToSpeech.QUEUE_FLUSH
@@ -555,12 +533,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun fillSpeechBuffer(generation: Long) {
-        if (!pendingStart || generation != speechGeneration || currentContent.isBlank()) return
-        if (speechBufferTailPosition >= currentContent.length) return
-        if (queuedOrPreparingStarts.size >= BUFFER_TARGET_CHUNKS) return
+        if (!pendingStart || currentContent.isBlank() || !queue.canFill(generation, currentContent.length)) return
 
         queueNextChunk(
-            startPosition = speechBufferTailPosition,
+            startPosition = queue.tail,
             generation = generation,
             fastStart = false,
             queueMode = TextToSpeech.QUEUE_ADD
@@ -573,14 +549,14 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         fastStart: Boolean,
         queueMode: Int
     ) {
-        if (!pendingStart || generation != speechGeneration || currentContent.isBlank()) return
+        if (!pendingStart || !queue.isCurrent(generation) || currentContent.isBlank()) return
         val safeStart = startPosition.coerceIn(0, currentContent.length)
         if (safeStart >= currentContent.length) {
-            speechBufferTailPosition = currentContent.length
-            if (!isSpeaking && queuedOrPreparingStarts.isEmpty()) finishNarration()
+            queue.advance(generation, currentContent.length)
+            if (queue.isEmpty) finishNarration()
             return
         }
-        if (!queuedOrPreparingStarts.add(safeStart)) return
+        if (!queue.reserve(generation, safeStart)) return
 
         val textSnapshot = currentContent
         val protectedSnapshot = protectedSpeechTerms
@@ -600,7 +576,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             )
             mainHandler.post {
                 if (
-                    generation != speechGeneration ||
+                    !queue.isCurrent(generation) ||
                     !pendingStart ||
                     currentBookId != bookIdSnapshot ||
                     currentContent !== textSnapshot
@@ -610,15 +586,15 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 }
 
                 if (chunk == null) {
-                    queuedOrPreparingStarts.remove(safeStart)
-                    speechBufferTailPosition = currentContent.length
-                    if (!isSpeaking && queuedOrPreparingStarts.isEmpty()) finishNarration()
+                    queue.discard(generation, safeStart)
+                    queue.advance(generation, currentContent.length)
+                    if (queue.isEmpty) finishNarration()
                     return@post
                 }
 
                 val activeEngine = tts
                 if (activeEngine == null) {
-                    queuedOrPreparingStarts.remove(safeStart)
+                    queue.discard(generation, safeStart)
                     failNarration("No se pudo iniciar la voz del dispositivo.")
                     return@post
                 }
@@ -628,25 +604,22 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                     return@post
                 }
                 val utteranceId = "talevane-$generation-${UUID.randomUUID()}"
-                chunkPositions[utteranceId] = chunk
+                if (!queue.register(generation, utteranceId, chunk)) {
+                    failNarration("No se pudo registrar el fragmento de voz.")
+                    return@post
+                }
                 val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, voiceVolume) }
                 val result = activeEngine.speak(chunk.text, queueMode, params, utteranceId)
                 if (result != TextToSpeech.SUCCESS) {
-                    chunkPositions.remove(utteranceId)
-                    queuedOrPreparingStarts.remove(safeStart)
+                    queue.discard(generation, safeStart)
                     failNarration("El motor de voz no pudo preparar este fragmento.")
                     return@post
                 }
 
-                speechBufferTailPosition = maxOf(speechBufferTailPosition, chunk.end)
+                queue.advance(generation, chunk.end)
                 fillSpeechBuffer(generation)
             }
         }
-    }
-
-    private fun utteranceGeneration(utteranceId: String?): Long? {
-        if (utteranceId == null || !utteranceId.startsWith("talevane-")) return null
-        return utteranceId.removePrefix("talevane-").substringBefore('-').toLongOrNull()
     }
 
     private fun saveMusicPreferences() {
@@ -664,9 +637,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         isSpeaking = false
         highlightStart = -1
         highlightEnd = -1
-        chunkPositions.clear()
-        queuedOrPreparingStarts.clear()
-        speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
+        queue.reset(currentPosition.coerceIn(0, currentContent.length))
         musicPlayer.stop()
         audioFocus.release()
         updatePlaybackState()
@@ -675,13 +646,10 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun failNarration(message: String) {
-        speechGeneration += 1
+        queue.reset(currentPosition.coerceIn(0, currentContent.length))
         pendingStart = false
         isSpeaking = false
         tts?.stop()
-        chunkPositions.clear()
-        queuedOrPreparingStarts.clear()
-        speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
         highlightStart = -1
         highlightEnd = -1
         musicPlayer.stop()
@@ -694,12 +662,9 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
     private fun pauseNarration() {
         cancelBookLoad()
-        speechGeneration += 1
+        queue.reset(currentPosition.coerceIn(0, currentContent.length))
         pendingStart = false
         tts?.stop()
-        chunkPositions.clear()
-        queuedOrPreparingStarts.clear()
-        speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
         isSpeaking = false
         highlightStart = -1
         highlightEnd = -1
@@ -722,12 +687,9 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
     private fun stopNarration(removeNotification: Boolean) {
         cancelBookLoad()
-        speechGeneration += 1
+        queue.reset(currentPosition.coerceIn(0, currentContent.length))
         pendingStart = false
         tts?.stop()
-        chunkPositions.clear()
-        queuedOrPreparingStarts.clear()
-        speechBufferTailPosition = currentPosition.coerceIn(0, currentContent.length)
         isSpeaking = false
         highlightStart = -1
         highlightEnd = -1
@@ -801,7 +763,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         cancelBookLoad()
-        speechGeneration += 1
+        queue.reset(currentPosition.coerceIn(0, currentContent.length))
         tts?.stop()
         tts?.shutdown()
         tts = null
@@ -812,8 +774,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         musicPlayer.stop()
         audioFocus.release()
         mediaController.release()
-        chunkPositions.clear()
-        queuedOrPreparingStarts.clear()
         serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
