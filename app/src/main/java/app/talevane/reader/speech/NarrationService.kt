@@ -1,9 +1,5 @@
 package app.talevane.reader.speech
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -18,15 +14,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
-import android.support.v4.media.MediaMetadataCompat
-import android.support.v4.media.session.MediaSessionCompat
-import android.support.v4.media.session.PlaybackStateCompat
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.media.app.NotificationCompat.MediaStyle
-import app.talevane.reader.MainActivity
-import app.talevane.reader.R
 import app.talevane.reader.audio.LocalMusicFile
 import app.talevane.reader.audio.RelaxingMusicPlayer
 import app.talevane.reader.audio.MusicPlaybackPolicy
@@ -83,8 +71,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         const val EXTRA_VOICE_LABEL = "voice_label"
         const val EXTRA_CORRECT_OBVIOUS_TYPOS = "correct_obvious_typos"
 
-        private const val CHANNEL_ID = "talevane_narration"
-        private const val NOTIFICATION_ID = 4104
         private const val PREFS_AUDIO = "talevane_audio"
         private const val PREF_VOICE_VOLUME = "voice_volume"
         private const val BUFFER_TARGET_CHUNKS = 3
@@ -98,7 +84,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var defaultVoice: Voice? = null
-    private lateinit var mediaSession: MediaSessionCompat
+    private lateinit var mediaController: NarrationMediaController
     private lateinit var audioFocus: NarrationAudioFocus
     private lateinit var musicPlayer: RelaxingMusicPlayer
     private var musicEnabled = false
@@ -164,15 +150,12 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         noisyReceiverRegistered = true
-        createNotificationChannel()
-        mediaSession = MediaSessionCompat(this, "TalevaneNarration").apply {
-            setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = resumeNarration()
-                override fun onPause() = pauseNarration()
-                override fun onStop() = stopNarration(removeNotification = true)
-            })
-            isActive = true
-        }
+        mediaController = NarrationMediaController(
+            this,
+            playCommand = ::resumeNarration,
+            pauseCommand = ::pauseNarration,
+            stopCommand = { stopNarration(removeNotification = true) }
+        )
         tts = TextToSpeech(applicationContext, this)
         updatePlaybackState()
     }
@@ -768,117 +751,26 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         serviceScope.launch { dao.updateProgress(id, position) }
     }
 
-    private fun createNotificationChannel() {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                "Narración de Talevane",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Controles para narración de Talevane."
-            }
-        )
-    }
+    private fun mediaSnapshot() = NarrationMediaSnapshot(
+        hasBook = currentBookId >= 0,
+        title = currentTitle,
+        author = currentAuthor,
+        speaking = isSpeaking,
+        languageLabel = languageLabel,
+        voiceLabel = voiceProfileLabel,
+        rate = speechRate,
+        error = lastError
+    )
 
     private fun ensureForeground() {
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForeground(NarrationMediaController.NOTIFICATION_ID, mediaController.notification(mediaSnapshot()))
     }
 
-    private fun refreshNotification() {
-        if (currentBookId < 0) return
-        runCatching { NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification()) }
-    }
+    private fun refreshNotification() = mediaController.refresh(mediaSnapshot())
 
-    private fun buildNotification(): Notification {
-        val openAppIntent = Intent(this, MainActivity::class.java)
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            20,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+    private fun updateMetadata() = mediaController.updateMetadata(mediaSnapshot())
 
-        val playPauseAction = if (isSpeaking) {
-            NotificationCompat.Action(
-                android.R.drawable.ic_media_pause,
-                "Pausar",
-                servicePendingIntent(ACTION_PAUSE, 21)
-            )
-        } else {
-            NotificationCompat.Action(
-                android.R.drawable.ic_media_play,
-                "Reanudar",
-                servicePendingIntent(ACTION_RESUME, 22)
-            )
-        }
-
-        val stopAction = NotificationCompat.Action(
-            android.R.drawable.ic_menu_close_clear_cancel,
-            "Detener",
-            servicePendingIntent(ACTION_STOP, 23)
-        )
-
-        val statusText = when {
-            lastError != null -> lastError
-            isSpeaking -> "$languageLabel · $voiceProfileLabel · ${"%.1f".format(speechRate)}×"
-            currentBookId >= 0 -> "En pausa · $languageLabel · $voiceProfileLabel"
-            else -> "Preparando narración…"
-        }
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_talevane_logo)
-            .setContentTitle(currentTitle)
-            .setContentText(statusText)
-            .setSubText(currentAuthor.takeIf { it.isNotBlank() })
-            .setContentIntent(contentIntent)
-            .setOnlyAlertOnce(true)
-            .setOngoing(isSpeaking)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(playPauseAction)
-            .addAction(stopAction)
-            .setStyle(
-                MediaStyle()
-                    .setMediaSession(mediaSession.sessionToken)
-                    .setShowActionsInCompactView(0, 1)
-            )
-            .build()
-    }
-
-    private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(this, NarrationService::class.java).setAction(action)
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun updateMetadata() {
-        mediaSession.setMetadata(
-            MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentAuthor)
-                .build()
-        )
-    }
-
-    private fun updatePlaybackState() {
-        val state = if (isSpeaking) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
-        mediaSession.setPlaybackState(
-            PlaybackStateCompat.Builder()
-                .setActions(
-                    PlaybackStateCompat.ACTION_PLAY or
-                        PlaybackStateCompat.ACTION_PAUSE or
-                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                        PlaybackStateCompat.ACTION_STOP
-                )
-                .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, if (isSpeaking) 1f else 0f)
-                .build()
-        )
-        mediaSession.isActive = currentBookId >= 0 || isSpeaking
-    }
+    private fun updatePlaybackState() = mediaController.updatePlaybackState(mediaSnapshot())
 
     private fun publishState() {
         sendBroadcast(
@@ -919,7 +811,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         }
         musicPlayer.stop()
         audioFocus.release()
-        mediaSession.release()
+        mediaController.release()
         chunkPositions.clear()
         queuedOrPreparingStarts.clear()
         serviceScope.cancel()
