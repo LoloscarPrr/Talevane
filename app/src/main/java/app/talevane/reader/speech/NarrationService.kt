@@ -47,18 +47,6 @@ import java.util.concurrent.ConcurrentHashMap
 
 class NarrationService : Service(), TextToSpeech.OnInitListener {
 
-    private data class SpeechChunk(
-        val requestedStart: Int,
-        val start: Int,
-        val end: Int,
-        val text: String,
-        val sourceBoundaries: IntArray,
-        val generation: Long
-    ) {
-        fun sourceOffset(ttsBoundary: Int): Int =
-            sourceBoundaries[ttsBoundary.coerceIn(0, sourceBoundaries.lastIndex)]
-    }
-
     companion object {
         const val ACTION_START = "app.talevane.reader.action.NARRATION_START"
         const val ACTION_PAUSE = "app.talevane.reader.action.NARRATION_PAUSE"
@@ -618,7 +606,7 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         val bookIdSnapshot = currentBookId
 
         serviceScope.launch {
-            val chunk = buildNextChunk(
+            val chunk = SpeechChunkFactory.build(
                 text = textSnapshot,
                 startPosition = safeStart,
                 generation = generation,
@@ -671,44 +659,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
                 fillSpeechBuffer(generation)
             }
         }
-    }
-
-    private fun buildNextChunk(
-        text: String,
-        startPosition: Int,
-        generation: Long,
-        fastStart: Boolean,
-        protectedTerms: Set<String>,
-        correctObviousTypos: Boolean,
-        language: BookLanguage
-    ): SpeechChunk? {
-        val requestedStart = startPosition.coerceIn(0, text.length)
-        var cursor = requestedStart
-        val maxChunk = if (fastStart) 550 else 1800
-        val minimumUsefulSplit = if (fastStart) 160 else 600
-
-        while (cursor < text.length) {
-            val end = SpeechChunkPlanner.end(text, cursor, maxChunk, minimumUsefulSplit)
-
-            val normalized = SpeechTextNormalizer.normalize(
-                raw = text.substring(cursor, end),
-                protectedTerms = protectedTerms,
-                correctObviousTypos = correctObviousTypos,
-                language = language
-            )
-            if (normalized.text.isNotBlank()) {
-                return SpeechChunk(
-                    requestedStart = requestedStart,
-                    start = cursor,
-                    end = end,
-                    text = normalized.text,
-                    sourceBoundaries = normalized.sourceBoundaries,
-                    generation = generation
-                )
-            }
-            cursor = end
-        }
-        return null
     }
 
     private fun utteranceGeneration(utteranceId: String?): Long? {
@@ -816,41 +766,6 @@ class NarrationService : Service(), TextToSpeech.OnInitListener {
         val position = currentPosition
         if (id < 0) return
         serviceScope.launch { dao.updateProgress(id, position) }
-    }
-
-    private fun prepareSpeechText(raw: String): String {
-        if (raw.none { it == '\n' || it == '\r' || it == '\t' || it == '/' }) return raw
-
-        val chars = raw.toCharArray()
-        var i = 0
-        while (i < raw.length) {
-            when (raw[i]) {
-                '/' -> {
-                    val previous = raw.getOrNull(i - 1)
-                    val next = raw.getOrNull(i + 1)
-                    if (previous?.isLetter() == true && next?.isLetter() == true) {
-                        chars[i] = ','
-                    }
-                    i += 1
-                }
-                '\t' -> {
-                    chars[i] = ' '
-                    i += 1
-                }
-                '\n', '\r' -> {
-                    val runStart = i
-                    var runEnd = i
-                    while (runEnd < raw.length && (raw[runEnd] == '\n' || raw[runEnd] == '\r')) {
-                        runEnd += 1
-                    }
-                    chars[runStart] = ' '
-                    for (j in runStart + 1 until runEnd) chars[j] = ' '
-                    i = runEnd
-                }
-                else -> i += 1
-            }
-        }
-        return String(chars)
     }
 
     private fun createNotificationChannel() {
