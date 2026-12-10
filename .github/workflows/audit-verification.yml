@@ -2,7 +2,7 @@ name: Talevane - audit verification
 
 on:
   push:
-    branches: ["audit/00-technical-functional", "refactor/03-1-offline-narrator"]
+    branches: ["audit/00-technical-functional", "refactor/03-1-offline-narrator", "refactor/03-4c-tts-queue"]
     paths:
       - "app/**"
       - "*.gradle.kts"
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/audit/00-technical-functional' || github.ref == 'refs/heads/refactor/03-1-offline-narrator'
+    if: github.ref == 'refs/heads/audit/00-technical-functional' || github.ref == 'refs/heads/refactor/03-1-offline-narrator' || github.ref == 'refs/heads/refactor/03-4c-tts-queue'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -69,7 +69,7 @@ jobs:
           retention-days: 14
 
   android-regression:
-    if: github.ref == 'refs/heads/audit/00-technical-functional' || github.ref == 'refs/heads/refactor/03-1-offline-narrator'
+    if: github.ref == 'refs/heads/audit/00-technical-functional' || github.ref == 'refs/heads/refactor/03-1-offline-narrator' || github.ref == 'refs/heads/refactor/03-4c-tts-queue'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 40
